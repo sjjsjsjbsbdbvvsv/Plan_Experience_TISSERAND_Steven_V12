@@ -1,2 +1,134 @@
-# Plan_Experience_TISSERAND_Steven_V12
-Application Streamlit de plans d'expériences industriels : création, analyse, optimisation et confirmation.
+# Plan d'Expérience TISSERAND — V12 finale
+
+Application Streamlit destinée à préparer, exécuter, analyser et optimiser des plans d'expériences industriels, avec un parcours particulièrement adapté à l'injection plastique.
+
+La V12 conserve toutes les fonctions statistiques et tous les plans de la V11. Elle ajoute une interface guidée pour obtenir rapidement un résultat exploitable, tandis que le mode expert reste disponible pour contrôler chaque option.
+
+## Parcours utilisateur
+
+1. **Créer le plan** : facteurs, niveaux, réponses et objectif de l'étude.
+2. **Réaliser les essais** : ordre randomisé, protocole atelier et saisie/import des mesures.
+3. **Analyser** : conclusion automatique et graphiques essentiels.
+4. **Optimiser et confirmer** : réglage recommandé en unités atelier, prévisions et essai de confirmation.
+5. **Rapport** : export JSON, CSV, Excel et PDF.
+
+## Modes d'utilisation
+
+### Parcours guidé
+
+- recommande automatiquement un plan adapté ;
+- choisit un modèle cohérent avec le plan ;
+- affiche en priorité les conclusions et graphiques utiles ;
+- masque les statistiques non estimables ;
+- propose directement un réglage et une confirmation.
+
+### Mode expert
+
+Conserve l'accès aux fonctions de la V11 :
+
+- choix manuel du plan ;
+- blocs, répétitions, points centraux et randomisation ;
+- unités codées ou physiques ;
+- interactions et termes quadratiques ;
+- seuil alpha et type de modèle ;
+- ANOVA, coefficients, manque d'ajustement, influence et tests des résidus ;
+- optimisation multi-réponses par désirabilité.
+
+## Graphiques intégrés
+
+- diagramme de Pareto des effets standardisés avec seuil de significativité ;
+- droite normale des effets signés ;
+- graphiques des effets principaux ;
+- diagrammes des interactions ;
+- valeurs observées contre valeurs prédites avec R² et R² prédit ;
+- graphiques des résidus quatre-en-un ;
+- résidus studentisés, leviers, distance de Cook et DFFITS ;
+- surfaces de réponse 3D ;
+- courbes de niveau avec zone recommandée.
+
+Chaque graphique Plotly peut être téléchargé en PNG depuis sa barre d'outils.
+
+## Plans disponibles
+
+- plan factoriel complet à plusieurs niveaux ;
+- criblage Hadamard ;
+- Taguchi L4, L8, L9, L16, L18 et L27 ;
+- plan composite centré face centrée ou rotatable ;
+- plan Box-Behnken à partir de trois facteurs.
+
+## Sécurités statistiques
+
+- validation de l'équilibre et de l'orthogonalité ;
+- protection contre le Box-Behnken à deux facteurs ;
+- détection des modèles saturés ;
+- masquage des valeurs p, intervalles et R² prédit lorsqu'ils ne sont pas estimables ;
+- séparation erreur pure / manque d'ajustement ;
+- test pratique de courbure ;
+- prédiction et optimisation toujours affichées en unités atelier ;
+- essai de confirmation obligatoire avant standardisation.
+
+## Installation Windows
+
+```powershell
+python -m venv .venv
+.venv\Scripts\activate
+python -m pip install --upgrade pip
+pip install -r requirements.txt
+streamlit run app.py
+```
+
+Le fichier `run_windows.bat` automatise ces opérations.
+
+## Installation Linux ou macOS
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+pip install -r requirements.txt
+streamlit run app.py
+```
+
+## Tests
+
+```bash
+python -m pytest -q
+```
+
+La livraison contient **24 tests automatisés** couvrant les plans, l'orthogonalité, la modélisation, les modèles saturés, les diagnostics, les prédictions, l'optimisation, la confirmation et les graphiques.
+
+## Structure
+
+```text
+app.py                  Interface Streamlit guidée et experte
+doe/designs.py          Génération et codage des plans
+doe/validation.py       Équilibre, orthogonalité et rang
+doe/guidance.py         Recommandation simple du plan
+doe/modeling.py         Régression, ANOVA, PRESS et prédiction
+doe/diagnostics.py      Hypothèses et observations influentes
+doe/plots.py            Graphiques interactifs homogènes
+doe/optimization.py     Optimisation multi-réponses
+doe/confirmation.py     Validation prévu / observé
+doe/reporting.py        Exports Excel et PDF
+tests/                  Tests de non-régression
+examples/               Jeux de données et rapport d'exemple
+```
+
+## Règles d'utilisation industrielle
+
+- vérifier le système de mesure avant le DOE ;
+- respecter la randomisation ou documenter sa restriction ;
+- maintenir le procédé stable pendant les essais ;
+- ne pas supprimer une observation atypique sans cause documentée ;
+- ne pas extrapoler hors des plages étudiées ;
+- confirmer physiquement tout réglage optimisé.
+
+## Exemple fourni
+
+Le dossier `examples/` contient un cas complet d'injection plastique avec quatre facteurs à deux niveaux :
+
+- `projet_exemple_v12.json` : projet directement chargeable dans l'application ;
+- `exemple_factoriel_2p4_injection.csv` : feuille d'essais avec réponse simulée ;
+- `dossier_exemple_v12.xlsx` : résultats statistiques ;
+- `rapport_exemple_v12.pdf` : rapport généré ;
+- `graphiques_dynamiques_v12.html` : aperçu interactif des sept graphiques principaux.

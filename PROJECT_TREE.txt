@@ -1,0 +1,35 @@
+Plan_Experience_TISSERAND_Steven_V12_FINAL/
+CHANGELOG.md
+MIGRATION_V11_V12.md
+PROJECT_TREE.txt
+README.md
+TEST_REPORT.txt
+app.py
+doe
+  __init__.py
+  confirmation.py
+  designs.py
+  diagnostics.py
+  guidance.py
+  modeling.py
+  optimization.py
+  plots.py
+  reporting.py
+  validation.py
+examples
+  dossier_exemple_v12.xlsx
+  exemple_ccd_injection.csv
+  exemple_factoriel_2p4_injection.csv
+  graphiques_dynamiques_v12.html
+  projet_exemple_v12.json
+  rapport_exemple_v12.pdf
+pyproject.toml
+requirements.txt
+run_linux.sh
+run_windows.bat
+tests
+  test_app_smoke.py
+  test_designs.py
+  test_minitab_reference.py
+  test_modeling.py
+  test_v12_final.py

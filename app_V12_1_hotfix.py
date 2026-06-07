@@ -1,0 +1,1418 @@
+from __future__ import annotations
+
+import io
+import json
+from dataclasses import asdict
+from typing import Any
+
+import numpy as np
+import pandas as pd
+import streamlit as st
+
+from doe.designs import (
+    DesignResult,
+    FactorSpec,
+    box_behnken_design,
+    central_composite_design,
+    full_factorial,
+    hadamard_screening,
+    replicate_design,
+    taguchi_design,
+)
+from doe.diagnostics import DiagnosticResult, compute_diagnostics
+from doe.guidance import PlanRecommendation, recommend_plan
+from doe.confirmation import assess_confirmation
+from doe.modeling import AnalysisConfig, DOEModelResult, fit_doe_model
+from doe.optimization import ResponseGoal, optimize_responses
+from doe.plots import (
+    influence_plot,
+    interaction_plot,
+    main_effects_plot,
+    normal_plot_standardized_effects,
+    observed_vs_predicted,
+    pareto_standardized_effects,
+    residuals_four_in_one,
+    response_surface,
+)
+from doe.reporting import build_pdf_report, dataframe_to_excel_bytes
+from doe.validation import DesignValidation, validate_design
+
+st.set_page_config(page_title="DOE TISSERAND V12.1 — Version finale", layout="wide", page_icon="🧪")
+
+
+# -----------------------------------------------------------------------------
+# Etat de l'application
+# -----------------------------------------------------------------------------
+
+def _default_factor_table() -> pd.DataFrame:
+    return pd.DataFrame(
+        [
+            {
+                "Nom": "Température moule",
+                "Type": "Quantitatif",
+                "Unité": "°C",
+                "Bas": 30.0,
+                "Centre": 40.0,
+                "Haut": 50.0,
+                "Niveaux_personnalisés": "",
+                "Difficile_à_changer": False,
+            },
+            {
+                "Nom": "Pression maintien",
+                "Type": "Quantitatif",
+                "Unité": "bar",
+                "Bas": 300.0,
+                "Centre": 400.0,
+                "Haut": 500.0,
+                "Niveaux_personnalisés": "",
+                "Difficile_à_changer": False,
+            },
+            {
+                "Nom": "Temps maintien",
+                "Type": "Quantitatif",
+                "Unité": "s",
+                "Bas": 4.0,
+                "Centre": 7.0,
+                "Haut": 10.0,
+                "Niveaux_personnalisés": "",
+                "Difficile_à_changer": False,
+            },
+            {
+                "Nom": "Vitesse injection",
+                "Type": "Quantitatif",
+                "Unité": "mm/s",
+                "Bas": 40.0,
+                "Centre": 60.0,
+                "Haut": 80.0,
+                "Niveaux_personnalisés": "",
+                "Difficile_à_changer": False,
+            },
+        ]
+    )
+
+
+def _default_response_table() -> pd.DataFrame:
+    return pd.DataFrame(
+        [
+            {
+                "Réponse": "Masse pièce",
+                "Unité": "g",
+                "Objectif": "Cible",
+                "Limite_basse": 19.7,
+                "Cible": 20.0,
+                "Limite_haute": 20.3,
+            }
+        ]
+    )
+
+
+def initialize_state() -> None:
+    defaults: dict[str, Any] = {
+        "factor_table": _default_factor_table(),
+        "response_table": _default_response_table(),
+        "design_result": None,
+        "design_validation": None,
+        "experiment_data": pd.DataFrame(),
+        "models": {},
+        "diagnostics": {},
+        "analysis_units": {},
+        "project_name": "Optimisation procédé",
+        "ui_mode": "Parcours guidé",
+        "study_goal": "Comprendre les effets",
+        "maximum_runs": 20,
+        "optimization_results": None,
+        "confirmation_results": {},
+        "last_plan_choice": {},
+        "discard_pieces": 5,
+        "measure_pieces": 3,
+        "stabilization_minutes": 5,
+    }
+    for key, value in defaults.items():
+        if key not in st.session_state:
+            st.session_state[key] = value
+
+
+initialize_state()
+
+
+# -----------------------------------------------------------------------------
+# Fonctions utilitaires
+# -----------------------------------------------------------------------------
+
+def parse_levels(text: Any) -> list[str]:
+    if text is None or pd.isna(text):
+        return []
+    return [part.strip() for part in str(text).replace(",", ";").split(";") if part.strip()]
+
+
+def factor_specs_from_table(table: pd.DataFrame) -> list[FactorSpec]:
+    factors: list[FactorSpec] = []
+    for _, row in table.dropna(subset=["Nom"]).iterrows():
+        name = str(row["Nom"]).strip()
+        if not name:
+            continue
+        factor_type = str(row.get("Type", "Quantitatif"))
+        levels = parse_levels(row.get("Niveaux_personnalisés", ""))
+        if factor_type == "Catégoriel":
+            if len(levels) < 2:
+                raise ValueError(f"Le facteur catégoriel '{name}' doit avoir au moins deux niveaux.")
+            factor = FactorSpec(
+                name=name,
+                kind="categorical",
+                low=levels[0],
+                high=levels[-1],
+                levels=levels,
+                unit=str(row.get("Unité", "") or ""),
+                hard_to_change=bool(row.get("Difficile_à_changer", False)),
+            )
+        else:
+            low = float(row["Bas"])
+            high = float(row["Haut"])
+            center = float(row["Centre"]) if pd.notna(row.get("Centre")) else (low + high) / 2
+            numeric_levels: list[float] = []
+            if levels:
+                try:
+                    numeric_levels = [float(level) for level in levels]
+                except ValueError as exc:
+                    raise ValueError(
+                        f"Les niveaux personnalisés du facteur '{name}' doivent être numériques."
+                    ) from exc
+            factor = FactorSpec(
+                name=name,
+                kind="integer" if factor_type == "Entier" else "quantitative",
+                low=low,
+                high=high,
+                center=center,
+                levels=numeric_levels,
+                unit=str(row.get("Unité", "") or ""),
+                hard_to_change=bool(row.get("Difficile_à_changer", False)),
+            )
+        factors.append(factor)
+    if not factors:
+        raise ValueError("Définissez au moins un facteur.")
+    return factors
+
+
+def response_names() -> list[str]:
+    table = st.session_state.response_table
+    return [str(value).strip() for value in table["Réponse"].dropna() if str(value).strip()]
+
+
+def factor_metadata_from_specs(factors: list[FactorSpec]) -> dict[str, dict[str, Any]]:
+    metadata: dict[str, dict[str, Any]] = {}
+    for factor in factors:
+        metadata[factor.name] = {
+            "kind": factor.kind,
+            "low": factor.low,
+            "center": factor.midpoint(),
+            "high": factor.high,
+            "levels": factor.physical_levels(),
+            "unit": factor.unit,
+            "hard_to_change": factor.hard_to_change,
+        }
+    return metadata
+
+
+def format_number(value: Any, digits: int = 3, unavailable: str = "—") -> str:
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return unavailable
+    if not np.isfinite(numeric):
+        return unavailable
+    return f"{numeric:.{digits}f}"
+
+
+def model_status_html(diagnostic: DiagnosticResult) -> str:
+    colors = {
+        "Modèle acceptable": ("#166534", "#dcfce7"),
+        "Précautions nécessaires": ("#9a3412", "#ffedd5"),
+        "Modèle à améliorer": ("#991b1b", "#fee2e2"),
+        "Modèle saturé": ("#991b1b", "#fee2e2"),
+    }
+    foreground, background = colors.get(diagnostic.status, ("#334155", "#f1f5f9"))
+    return (
+        f'<div style="display:inline-block;padding:0.55rem 0.9rem;border-radius:0.65rem;'
+        f'background:{background};color:{foreground};font-weight:700;border:1px solid {foreground};">'
+        f'{diagnostic.status}</div>'
+    )
+
+
+def create_design(
+    plan_label: str,
+    factors: list[FactorSpec],
+    *,
+    randomize: bool,
+    seed: int,
+    blocks: int,
+    center_points: int,
+    taguchi_name: str,
+    hadamard_runs: int,
+    alpha_mode: str,
+    replicates: int,
+) -> DesignResult:
+    if plan_label == "Factoriel complet":
+        result = full_factorial(factors, randomize=randomize, seed=seed, blocks=blocks)
+    elif plan_label == "Criblage Hadamard":
+        result = hadamard_screening(
+            factors,
+            runs=hadamard_runs,
+            randomize=randomize,
+            seed=seed,
+            center_points=center_points,
+            blocks=blocks,
+        )
+    elif plan_label == "Taguchi":
+        result = taguchi_design(
+            factors,
+            taguchi_name,
+            randomize=randomize,
+            seed=seed,
+            blocks=blocks,
+        )
+    elif plan_label == "Plan composite centré (CCD)":
+        result = central_composite_design(
+            factors,
+            alpha_mode="rotatable" if alpha_mode == "Rotatable" else "face",
+            center_points=center_points,
+            randomize=randomize,
+            seed=seed,
+            blocks=blocks,
+        )
+    elif plan_label == "Box-Behnken":
+        result = box_behnken_design(
+            factors,
+            center_points=center_points,
+            randomize=randomize,
+            seed=seed,
+            blocks=blocks,
+        )
+    else:
+        raise ValueError(f"Type de plan inconnu : {plan_label}")
+
+    if replicates > 1:
+        result = replicate_design(result, replicates=replicates, seed=seed)
+    return result
+
+
+def merge_responses_into_design(result: DesignResult, old_data: pd.DataFrame | None = None) -> pd.DataFrame:
+    data = result.design.copy()
+    for response in response_names():
+        data[response] = np.nan
+    data["Observation atelier"] = ""
+    if old_data is not None and not old_data.empty and len(old_data) == len(data):
+        for column in [*response_names(), "Observation atelier"]:
+            if column in old_data.columns:
+                data[column] = old_data[column].values
+    return data
+
+
+def validation_for_plan(result: DesignResult) -> DesignValidation:
+    rsm = result.metadata.get("plan_type") in {"ccd", "box_behnken"}
+    return validate_design(result.coded_design, require_pairwise_balance=not rsm)
+
+
+def analysis_frame(use_coded: bool) -> pd.DataFrame:
+    result: DesignResult = st.session_state.design_result
+    experiment = st.session_state.experiment_data.reset_index(drop=True)
+    base = result.coded_design.copy() if use_coded else result.design.copy()
+    base = base.reset_index(drop=True)
+    for response in response_names():
+        if response in experiment.columns:
+            base[response] = pd.to_numeric(experiment[response], errors="coerce")
+    if "Observation atelier" in experiment.columns:
+        base["Observation atelier"] = experiment["Observation atelier"]
+    return base
+
+
+def automatic_model_summary(result: DOEModelResult, diagnostic: DiagnosticResult, alpha: float) -> list[str]:
+    messages: list[str] = []
+    coefficients = result.coefficients.copy()
+    valid_p = coefficients["p"].notna() if "p" in coefficients else pd.Series(False, index=coefficients.index)
+    significant = coefficients[
+        (coefficients["Terme"] != "Intercept") & valid_p & (coefficients["p"] <= alpha)
+    ].copy()
+
+    if result.model.df_resid <= 0:
+        messages.append(
+            "Le modèle reproduit les essais, mais l'erreur expérimentale n'est pas estimable. "
+            "Ajoutez des répétitions ou retirez des termes avant de conclure sur la significativité."
+        )
+    elif significant.empty:
+        messages.append(
+            "Aucun terme n'est significatif au seuil choisi. Vérifiez l'amplitude des niveaux, la répétabilité et le nombre d'essais."
+        )
+    else:
+        top = significant.reindex(significant["t"].abs().sort_values(ascending=False).index)
+        labels = ", ".join(top["Terme"].head(5).astype(str))
+        messages.append(f"Facteurs ou interactions les plus influents : {labels}.")
+        interactions = top[top["Terme"].str.contains(":", regex=False)]
+        if not interactions.empty:
+            messages.append(
+                "Une interaction est significative : interprétez ensemble les facteurs concernés et consultez le diagramme des interactions."
+            )
+
+    r2_pred = result.fit_statistics.get("R2_predit", np.nan)
+    r2_adj = result.fit_statistics.get("R2_ajuste", np.nan)
+    if np.isfinite(r2_pred) and np.isfinite(r2_adj) and r2_adj - r2_pred > 0.20:
+        messages.append(
+            "L'écart entre R² ajusté et R² prédit est important : la capacité de prédiction est plus faible que l'ajustement aux essais."
+        )
+    if result.curvature.get("available") and result.curvature.get("p", 1.0) <= alpha:
+        messages.append(
+            "Une courbure est détectée. Un modèle quadratique ou un plan de surface de réponse est recommandé avant l'optimisation."
+        )
+    messages.extend(diagnostic.messages)
+    return list(dict.fromkeys(messages))
+
+
+def project_json_bytes() -> bytes:
+    result: DesignResult | None = st.session_state.design_result
+    payload: dict[str, Any] = {
+        "project_name": st.session_state.project_name,
+        "factors": st.session_state.factor_table.to_dict(orient="records"),
+        "responses": st.session_state.response_table.to_dict(orient="records"),
+        "metadata": result.metadata if result else {},
+        "experiment_data": st.session_state.experiment_data.to_dict(orient="records"),
+        "coded_design": result.coded_design.to_dict(orient="records") if result else [],
+        "study_goal": st.session_state.study_goal,
+        "maximum_runs": st.session_state.maximum_runs,
+        "protocol": {
+            "stabilization_minutes": st.session_state.stabilization_minutes,
+            "discard_pieces": st.session_state.discard_pieces,
+            "measure_pieces": st.session_state.measure_pieces,
+        },
+    }
+    return json.dumps(payload, ensure_ascii=False, indent=2, default=str).encode("utf-8")
+
+
+def load_project_json(uploaded: Any) -> None:
+    payload = json.load(uploaded)
+    st.session_state.project_name = payload.get("project_name", "Projet DOE")
+    st.session_state.factor_table = pd.DataFrame(payload.get("factors", []))
+    st.session_state.response_table = pd.DataFrame(payload.get("responses", []))
+    design = pd.DataFrame(payload.get("experiment_data", []))
+    coded = pd.DataFrame(payload.get("coded_design", []))
+    metadata = payload.get("metadata", {})
+    st.session_state.study_goal = payload.get("study_goal", st.session_state.study_goal)
+    st.session_state.maximum_runs = int(payload.get("maximum_runs", st.session_state.maximum_runs))
+    protocol = payload.get("protocol", {})
+    st.session_state.stabilization_minutes = int(protocol.get("stabilization_minutes", st.session_state.stabilization_minutes))
+    st.session_state.discard_pieces = int(protocol.get("discard_pieces", st.session_state.discard_pieces))
+    st.session_state.measure_pieces = int(protocol.get("measure_pieces", st.session_state.measure_pieces))
+    if not design.empty and not coded.empty:
+        factor_columns = [factor.name for factor in factor_specs_from_table(st.session_state.factor_table)]
+        physical_design = design[
+            [column for column in ["StdOrder", "RunOrder", "Block", "Replicate", *factor_columns] if column in design]
+        ].copy()
+        st.session_state.design_result = DesignResult(physical_design, coded, metadata)
+        st.session_state.experiment_data = design
+        st.session_state.design_validation = validation_for_plan(st.session_state.design_result)
+    st.session_state.models = {}
+    st.session_state.diagnostics = {}
+    st.session_state.optimization_results = None
+    st.session_state.confirmation_results = {}
+    for editor_key in ("factor_editor_v121", "response_editor_v121", "experiment_editor_v121"):
+        st.session_state.pop(editor_key, None)
+
+
+# -----------------------------------------------------------------------------
+# En-tête
+# -----------------------------------------------------------------------------
+
+st.markdown(
+    """
+    <style>
+    .block-container {padding-top: 1.6rem; padding-bottom: 3rem;}
+    div[data-testid="stMetric"] {background: #f8fafc; border: 1px solid #e5e7eb; padding: 0.75rem; border-radius: 0.75rem;}
+    .doe-card {background:#ffffff; border:1px solid #e5e7eb; border-radius:0.85rem; padding:1rem 1.15rem; margin:0.4rem 0 0.9rem 0;}
+    .doe-card h4 {margin-top:0; color:#0f172a;}
+    .doe-help {color:#475569; font-size:0.95rem;}
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+st.title("Plan d'Expérience TISSERAND — V12.1 finale")
+st.caption(
+    "Créer le plan, saisir les essais, comprendre les facteurs influents, prévoir les réponses, "
+    "optimiser les réglages et confirmer le résultat — avec un parcours guidé et tous les détails experts disponibles."
+)
+
+with st.sidebar:
+    st.session_state.project_name = st.text_input("Nom du projet", st.session_state.project_name)
+    st.session_state.ui_mode = st.radio(
+        "Mode d'utilisation",
+        ["Parcours guidé", "Mode expert"],
+        index=0 if st.session_state.ui_mode == "Parcours guidé" else 1,
+        help="Le parcours guidé affiche uniquement les choix essentiels. Le mode expert donne accès à tous les réglages statistiques.",
+    )
+    st.markdown("### Projet")
+    st.download_button(
+        "Sauvegarder le projet JSON",
+        data=project_json_bytes(),
+        file_name="projet_doe_v12.json",
+        mime="application/json",
+        width="stretch",
+    )
+    project_upload = st.file_uploader("Charger un projet JSON", type=["json"])
+    if project_upload is not None and st.button("Importer le projet", width="stretch"):
+        try:
+            load_project_json(project_upload)
+            st.success("Projet chargé.")
+            st.rerun()
+        except Exception as exc:
+            st.error(f"Import impossible : {exc}")
+    st.markdown("---")
+    st.info(
+        "Toutes les fonctions de la V11 sont conservées. Le parcours guidé masque seulement les options avancées pour accélérer l'utilisation."
+    )
+    st.caption("Randomisation activée par défaut. Toute désactivation doit être justifiée par une contrainte procédé.")
+
+configuration_tab, execution_tab, analysis_tab, optimization_tab, report_tab = st.tabs(
+    ["1. Créer le plan", "2. Réaliser les essais", "3. Analyser", "4. Optimiser et confirmer", "5. Rapport"]
+)
+
+
+# -----------------------------------------------------------------------------
+# Onglet 1 : plan
+# -----------------------------------------------------------------------------
+
+with configuration_tab:
+    st.subheader("Définir l'étude")
+    st.markdown(
+        '<div class="doe-card"><b>Principe :</b> définissez les facteurs, les niveaux et les réponses. '
+        "L'application recommande ensuite un plan, mais tous les choix manuels restent disponibles.</div>",
+        unsafe_allow_html=True,
+    )
+
+    st.markdown("### Facteurs et réponses")
+    st.caption(
+        "Saisissez toutes les valeurs librement, puis cliquez sur « Enregistrer les facteurs et réponses ». "
+        "La page ne se recharge pas à chaque cellule, ce qui évite les valeurs qui disparaissent sur une connexion lente."
+    )
+    with st.form("configuration_editor_form", clear_on_submit=False, enter_to_submit=False):
+        st.markdown("#### Facteurs")
+        factor_draft = st.data_editor(
+            st.session_state.factor_table,
+            num_rows="dynamic",
+            width="stretch",
+            column_config={
+                "Type": st.column_config.SelectboxColumn(
+                    "Type", options=["Quantitatif", "Entier", "Catégoriel"], required=True
+                ),
+                "Difficile_à_changer": st.column_config.CheckboxColumn("Difficile à changer"),
+                "Niveaux_personnalisés": st.column_config.TextColumn(
+                    "Niveaux personnalisés",
+                    help="Séparer par un point-virgule. Laissez vide pour utiliser uniquement Bas et Haut.",
+                ),
+            },
+            key="factor_editor_v121",
+        )
+
+        st.markdown("#### Réponses")
+        response_draft = st.data_editor(
+            st.session_state.response_table,
+            num_rows="dynamic",
+            width="stretch",
+            column_config={
+                "Objectif": st.column_config.SelectboxColumn(
+                    "Objectif", options=["Minimiser", "Maximiser", "Cible"], required=True
+                )
+            },
+            key="response_editor_v121",
+        )
+        save_configuration = st.form_submit_button(
+            "Enregistrer les facteurs et réponses",
+            type="primary",
+            use_container_width=True,
+        )
+
+    if save_configuration:
+        st.session_state.factor_table = factor_draft.copy()
+        st.session_state.response_table = response_draft.copy()
+        st.session_state.design_result = None
+        st.session_state.design_validation = None
+        st.session_state.experiment_data = pd.DataFrame()
+        st.session_state.models = {}
+        st.session_state.diagnostics = {}
+        st.session_state.optimization_results = None
+        st.success("Facteurs et réponses enregistrés. Vous pouvez maintenant générer le plan.")
+        st.rerun()
+
+    recommendation: PlanRecommendation | None = None
+    try:
+        current_factors = factor_specs_from_table(st.session_state.factor_table)
+        choice_cols = st.columns([2, 1])
+        st.session_state.study_goal = choice_cols[0].selectbox(
+            "But principal de l'étude",
+            ["Comprendre les effets", "Cribler les facteurs", "Optimiser", "Robustesse"],
+            index=["Comprendre les effets", "Cribler les facteurs", "Optimiser", "Robustesse"].index(
+                st.session_state.study_goal
+            ),
+        )
+        st.session_state.maximum_runs = int(
+            choice_cols[1].number_input(
+                "Nombre maximal d'essais",
+                min_value=4,
+                max_value=10000,
+                value=int(st.session_state.maximum_runs),
+                step=1,
+            )
+        )
+        recommendation = recommend_plan(
+            current_factors,
+            objective=st.session_state.study_goal,
+            maximum_runs=st.session_state.maximum_runs,
+        )
+        st.markdown(
+            f'''<div class="doe-card"><h4>Plan recommandé : {recommendation.plan_label}</h4>
+            <b>{recommendation.runs} essais estimés</b><br>
+            <span class="doe-help">{recommendation.reason}</span></div>''',
+            unsafe_allow_html=True,
+        )
+        for warning in recommendation.warnings:
+            st.warning(warning)
+    except Exception as exc:
+        current_factors = []
+        st.error(f"La recommandation ne peut pas être calculée : {exc}")
+
+    guided_seed = 2026
+    if recommendation is not None and st.button(
+        "Générer le plan recommandé",
+        type="primary",
+        width="stretch",
+    ):
+        try:
+            settings = recommendation.settings
+            old_data = st.session_state.experiment_data.copy()
+            result = create_design(
+                recommendation.plan_label,
+                current_factors,
+                randomize=True,
+                seed=guided_seed,
+                blocks=1,
+                center_points=int(settings.get("center_points", 0)),
+                taguchi_name=str(settings.get("taguchi_name", "L8")),
+                hadamard_runs=int(settings.get("hadamard_runs", max(4, recommendation.runs))),
+                alpha_mode=str(settings.get("alpha_mode", "Face centrée")),
+                replicates=int(settings.get("replicates", 1)),
+            )
+            validation = validation_for_plan(result)
+            if not validation.is_valid:
+                raise ValueError("; ".join(validation.errors))
+            st.session_state.design_result = result
+            st.session_state.design_validation = validation
+            st.session_state.experiment_data = merge_responses_into_design(result, old_data)
+            st.session_state.models = {}
+            st.session_state.diagnostics = {}
+            st.session_state.optimization_results = None
+            st.session_state.last_plan_choice = {
+                "source": "recommandation",
+                "objective": st.session_state.study_goal,
+            }
+            st.success(f"Plan créé et contrôlé : {len(result.design)} essais.")
+        except Exception as exc:
+            st.error(f"Création impossible : {exc}")
+
+    expert_expanded = st.session_state.ui_mode == "Mode expert"
+    with st.expander("Options avancées de création du plan", expanded=expert_expanded):
+        left, middle, right = st.columns(3)
+        with left:
+            custom_plan_label = st.selectbox(
+                "Type de plan",
+                [
+                    "Factoriel complet",
+                    "Criblage Hadamard",
+                    "Taguchi",
+                    "Plan composite centré (CCD)",
+                    "Box-Behnken",
+                ],
+                key="custom_plan_label",
+            )
+            custom_randomize = st.checkbox("Randomiser l'ordre", value=True, key="custom_randomize")
+            custom_seed = st.number_input("Graine aléatoire", min_value=0, value=2026, step=1, key="custom_seed")
+        with middle:
+            custom_blocks = st.number_input("Nombre de blocs", min_value=1, value=1, step=1, key="custom_blocks")
+            custom_replicates = st.number_input(
+                "Répétitions du plan", min_value=1, value=1, step=1, key="custom_replicates"
+            )
+            custom_center_points = st.number_input(
+                "Points centraux", min_value=0, value=5, step=1, key="custom_center_points"
+            )
+        with right:
+            custom_taguchi_name = st.selectbox(
+                "Table Taguchi", ["L4", "L8", "L9", "L16", "L18", "L27"], key="custom_taguchi"
+            )
+            custom_hadamard_runs = st.selectbox(
+                "Essais Hadamard", [4, 8, 16, 32, 64], index=2, key="custom_hadamard"
+            )
+            custom_alpha_mode = st.selectbox(
+                "CCD — points axiaux", ["Face centrée", "Rotatable"], key="custom_alpha_mode"
+            )
+
+        if st.button("Générer le plan personnalisé", width="stretch"):
+            try:
+                factors = factor_specs_from_table(st.session_state.factor_table)
+                old_data = st.session_state.experiment_data.copy()
+                result = create_design(
+                    custom_plan_label,
+                    factors,
+                    randomize=custom_randomize,
+                    seed=int(custom_seed),
+                    blocks=int(custom_blocks),
+                    center_points=int(custom_center_points),
+                    taguchi_name=custom_taguchi_name,
+                    hadamard_runs=int(custom_hadamard_runs),
+                    alpha_mode=custom_alpha_mode,
+                    replicates=int(custom_replicates),
+                )
+                validation = validation_for_plan(result)
+                if not validation.is_valid:
+                    raise ValueError("; ".join(validation.errors))
+                st.session_state.design_result = result
+                st.session_state.design_validation = validation
+                st.session_state.experiment_data = merge_responses_into_design(result, old_data)
+                st.session_state.pop("experiment_editor_v121", None)
+                st.session_state.models = {}
+                st.session_state.diagnostics = {}
+                st.session_state.optimization_results = None
+                st.session_state.last_plan_choice = {"source": "personnalisé"}
+                st.success(f"Plan créé et contrôlé : {len(result.design)} essais.")
+            except Exception as exc:
+                st.error(f"Création impossible : {exc}")
+
+    result = st.session_state.design_result
+    validation = st.session_state.design_validation
+    if result is not None:
+        st.markdown("### Plan actif")
+        metric_cols = st.columns(4)
+        metric_cols[0].metric("Essais", len(result.design))
+        metric_cols[1].metric("Facteurs", len(factor_specs_from_table(st.session_state.factor_table)))
+        metric_cols[2].metric("Blocs", result.metadata.get("blocks", 1))
+        metric_cols[3].metric("Randomisé", "Oui" if result.metadata.get("randomized") else "Non")
+        st.dataframe(result.design, width="stretch", hide_index=True)
+
+        if validation is not None:
+            if validation.warnings:
+                for warning in validation.warnings:
+                    st.warning(warning)
+            with st.expander("Contrôles d'équilibre, d'orthogonalité et détails du plan"):
+                st.json(validation.metrics)
+                st.dataframe(validation.column_balance, width="stretch", hide_index=True)
+                st.dataframe(validation.pairwise_balance, width="stretch", hide_index=True)
+
+        sheets = {
+            "Plan réel": result.design,
+            "Plan codé": result.coded_design,
+            "Réponses": st.session_state.response_table,
+            "Facteurs": st.session_state.factor_table,
+        }
+        st.download_button(
+            "Télécharger le plan Excel",
+            dataframe_to_excel_bytes(sheets),
+            file_name="plan_experience_v12.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+
+
+# -----------------------------------------------------------------------------
+# Onglet 2 : exécution
+# -----------------------------------------------------------------------------
+
+with execution_tab:
+    st.subheader("Feuille d'essais atelier")
+    if st.session_state.design_result is None:
+        st.info("Générez d'abord un plan dans l'onglet Créer le plan.")
+    else:
+        protocol_cols = st.columns(3)
+        st.session_state.stabilization_minutes = int(
+            protocol_cols[0].number_input(
+                "Stabilisation par réglage (min)", min_value=0, value=int(st.session_state.stabilization_minutes)
+            )
+        )
+        st.session_state.discard_pieces = int(
+            protocol_cols[1].number_input(
+                "Pièces à écarter", min_value=0, value=int(st.session_state.discard_pieces)
+            )
+        )
+        st.session_state.measure_pieces = int(
+            protocol_cols[2].number_input(
+                "Pièces à mesurer", min_value=1, value=int(st.session_state.measure_pieces)
+            )
+        )
+        st.markdown(
+            f'''<div class="doe-card"><h4>Protocole recommandé</h4>
+            Appliquer le réglage dans l'ordre indiqué, attendre <b>{st.session_state.stabilization_minutes} min</b>,
+            écarter <b>{st.session_state.discard_pieces} pièces</b>, puis mesurer
+            <b>{st.session_state.measure_pieces} pièces</b> selon la même méthode pour tous les essais.
+            Tracer tout incident dans la colonne « Observation atelier ».</div>''',
+            unsafe_allow_html=True,
+        )
+
+        upload = st.file_uploader("Importer des résultats CSV ou Excel", type=["csv", "xlsx"], key="data_upload")
+        if upload is not None:
+            try:
+                imported = pd.read_csv(upload) if upload.name.lower().endswith(".csv") else pd.read_excel(upload)
+                if len(imported) != len(st.session_state.experiment_data):
+                    st.error(
+                        f"Le fichier contient {len(imported)} lignes alors que le plan comporte "
+                        f"{len(st.session_state.experiment_data)} essais."
+                    )
+                else:
+                    merged = st.session_state.experiment_data.copy()
+                    for column in imported.columns:
+                        if column in merged.columns:
+                            merged[column] = imported[column].values
+                    st.session_state.experiment_data = merged
+                    st.success("Données importées.")
+            except Exception as exc:
+                st.error(f"Lecture impossible : {exc}")
+
+        response_columns = response_names()
+        disabled_columns = [
+            column
+            for column in st.session_state.experiment_data.columns
+            if column not in [*response_columns, "Observation atelier"]
+        ]
+        st.caption(
+            "Saisissez plusieurs résultats à la suite, puis cliquez sur « Enregistrer les mesures ». "
+            "Aucun recalcul n'est lancé tant que vous n'avez pas validé."
+        )
+        with st.form("experiment_data_form", clear_on_submit=False, enter_to_submit=False):
+            edited = st.data_editor(
+                st.session_state.experiment_data,
+                width="stretch",
+                hide_index=True,
+                disabled=disabled_columns,
+                num_rows="fixed",
+                key="experiment_editor_v121",
+            )
+            save_measurements = st.form_submit_button(
+                "Enregistrer les mesures",
+                type="primary",
+                use_container_width=True,
+            )
+
+        if save_measurements:
+            st.session_state.experiment_data = edited.copy()
+            st.session_state.models = {}
+            st.session_state.diagnostics = {}
+            st.session_state.optimization_results = None
+            st.success("Mesures enregistrées.")
+            st.rerun()
+
+        saved_data = st.session_state.experiment_data
+        completeness = st.columns(max(1, len(response_columns)))
+        total_complete = 0
+        total_expected = max(1, len(saved_data) * max(1, len(response_columns)))
+        for index, response in enumerate(response_columns):
+            completed = int(pd.to_numeric(saved_data[response], errors="coerce").notna().sum())
+            total_complete += completed
+            completeness[index].metric(response, f"{completed}/{len(saved_data)} mesures")
+        st.progress(min(1.0, total_complete / total_expected), text="Avancement de la saisie des réponses")
+
+        csv_bytes = saved_data.to_csv(index=False).encode("utf-8-sig")
+        excel_bytes = dataframe_to_excel_bytes({"Essais": saved_data})
+        col_csv, col_excel = st.columns(2)
+        col_csv.download_button("Télécharger CSV", csv_bytes, "essais_doe_v12.csv", "text/csv")
+        col_excel.download_button(
+            "Télécharger Excel",
+            excel_bytes,
+            "essais_doe_v12.xlsx",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+
+
+# -----------------------------------------------------------------------------
+# Onglet 3 : analyse statistique
+# -----------------------------------------------------------------------------
+
+with analysis_tab:
+    st.subheader("Comprendre les résultats")
+    if st.session_state.design_result is None:
+        st.info("Générez un plan et saisissez les réponses avant l'analyse.")
+    else:
+        factors = factor_specs_from_table(st.session_state.factor_table)
+        factor_names = [factor.name for factor in factors]
+        categorical = [factor.name for factor in factors if factor.kind == "categorical"]
+        factor_metadata = factor_metadata_from_specs(factors)
+        responses = response_names()
+        if not responses:
+            st.error("Aucune réponse n'est définie.")
+        else:
+            selected_response = st.selectbox("Réponse à analyser", responses, key="analysis_response")
+            plan_type = st.session_state.design_result.metadata.get("plan_type")
+            guided_interactions = plan_type not in {"screening_hadamard", "taguchi"}
+            guided_quadratic = plan_type in {"ccd", "box_behnken"}
+
+            with st.expander(
+                "Options avancées du modèle",
+                expanded=st.session_state.ui_mode == "Mode expert",
+            ):
+                controls = st.columns(5)
+                expert_interactions = controls[0].checkbox(
+                    "Interactions à 2 facteurs", value=guided_interactions, key="analysis_interactions"
+                )
+                expert_quadratic = controls[1].checkbox(
+                    "Termes quadratiques", value=guided_quadratic, key="analysis_quadratic"
+                )
+                expert_coded = controls[2].checkbox("Ajuster en unités codées", value=True, key="analysis_coded")
+                alpha = controls[3].selectbox("Seuil α", [0.10, 0.05, 0.01], index=1, key="analysis_alpha")
+                block_options = ["Aucun"] + (
+                    ["Block"] if "Block" in st.session_state.experiment_data.columns else []
+                )
+                block_selection = controls[4].selectbox("Effet de bloc", block_options, key="analysis_block")
+
+            if st.session_state.ui_mode == "Parcours guidé":
+                include_interactions = guided_interactions
+                include_quadratic = guided_quadratic
+                use_coded = True
+                alpha_value = 0.05
+                block_value = "Block" if (
+                    "Block" in st.session_state.experiment_data.columns
+                    and st.session_state.design_result.metadata.get("blocks", 1) > 1
+                ) else "Aucun"
+                st.caption(
+                    "Réglage automatique : "
+                    + ("effets principaux + interactions" if include_interactions else "effets principaux")
+                    + (" + termes quadratiques" if include_quadratic else "")
+                    + ", seuil α = 5 %."
+                )
+            else:
+                include_interactions = expert_interactions
+                include_quadratic = expert_quadratic
+                use_coded = expert_coded
+                alpha_value = float(alpha)
+                block_value = block_selection
+
+            if st.button("Analyser la réponse", type="primary", width="stretch"):
+                try:
+                    frame = analysis_frame(use_coded)
+                    model_result = fit_doe_model(
+                        frame,
+                        response=selected_response,
+                        factors=factor_names,
+                        categorical_factors=categorical,
+                        config=AnalysisConfig(
+                            include_interactions=include_interactions,
+                            include_quadratic=include_quadratic,
+                            alpha=float(alpha_value),
+                            anova_type=2,
+                            block_column=None if block_value == "Aucun" else block_value,
+                        ),
+                        model_units="coded" if use_coded else "physical",
+                        factor_metadata=factor_metadata,
+                    )
+                    diagnostic_result = compute_diagnostics(model_result, alpha=float(alpha_value))
+                    st.session_state.models[selected_response] = model_result
+                    st.session_state.diagnostics[selected_response] = diagnostic_result
+                    st.session_state.analysis_units[selected_response] = "codées" if use_coded else "physiques"
+                    st.session_state.optimization_results = None
+                    st.success("Analyse calculée.")
+                except Exception as exc:
+                    st.error(f"Analyse impossible : {exc}")
+
+            result: DOEModelResult | None = st.session_state.models.get(selected_response)
+            diagnostic: DiagnosticResult | None = st.session_state.diagnostics.get(selected_response)
+            if result is not None and diagnostic is not None:
+                if result.warnings:
+                    for warning in result.warnings:
+                        st.warning(warning)
+
+                st.markdown(model_status_html(diagnostic), unsafe_allow_html=True)
+                stats_cols = st.columns(6)
+                stats_cols[0].metric("R²", format_number(result.fit_statistics.get("R2")))
+                stats_cols[1].metric("R² ajusté", format_number(result.fit_statistics.get("R2_ajuste")))
+                stats_cols[2].metric("R² prédit", format_number(result.fit_statistics.get("R2_predit")))
+                stats_cols[3].metric("Erreur RMSE", format_number(result.fit_statistics.get("RMSE"), 4))
+                stats_cols[4].metric("DDL résiduels", format_number(result.fit_statistics.get("DDL_residuels"), 0))
+                stats_cols[5].metric("Condition X", format_number(result.fit_statistics.get("Condition_number"), 2))
+                st.caption(
+                    f"Modèle ajusté en unités {st.session_state.analysis_units.get(selected_response, 'codées')}. "
+                    "Les réglages et prédictions restent affichés en unités atelier."
+                )
+
+                overview_tab, expert_tab, prediction_tab = st.tabs(
+                    ["Résultats essentiels", "Détails experts", "Prédiction manuelle"]
+                )
+
+                with overview_tab:
+                    st.markdown("### Conclusion automatique")
+                    messages = automatic_model_summary(result, diagnostic, float(alpha_value))
+                    for message in messages[:6]:
+                        if "saturé" in message.lower() or "indisponible" in message.lower():
+                            st.warning(message)
+                        else:
+                            st.info(message)
+
+                    physical_data = st.session_state.experiment_data.copy()
+                    physical_data[selected_response] = pd.to_numeric(
+                        physical_data[selected_response], errors="coerce"
+                    )
+                    physical_data = physical_data.dropna(subset=[selected_response])
+
+                    if diagnostic.available:
+                        st.plotly_chart(
+                            pareto_standardized_effects(result, float(alpha_value)),
+                            width="stretch",
+                            config={"displaylogo": False, "toImageButtonOptions": {"format": "png", "scale": 2}},
+                        )
+                    else:
+                        st.plotly_chart(
+                            pareto_standardized_effects(result, float(alpha_value)),
+                            width="stretch",
+                        )
+
+                    st.plotly_chart(
+                        main_effects_plot(
+                            physical_data,
+                            factor_names,
+                            selected_response,
+                            model_result=result,
+                        ),
+                        width="stretch",
+                        config={"displaylogo": False, "toImageButtonOptions": {"format": "png", "scale": 2}},
+                    )
+
+                    if len(factor_names) >= 2:
+                        interaction_cols = st.columns(2)
+                        factor_x = interaction_cols[0].selectbox(
+                            "Facteur horizontal",
+                            factor_names,
+                            key=f"interaction_x_{selected_response}",
+                        )
+                        trace_options = [factor for factor in factor_names if factor != factor_x]
+                        factor_trace = interaction_cols[1].selectbox(
+                            "Facteur représenté par les courbes",
+                            trace_options,
+                            key=f"interaction_trace_{selected_response}",
+                        )
+                        st.plotly_chart(
+                            interaction_plot(physical_data, factor_x, factor_trace, selected_response),
+                            width="stretch",
+                            config={"displaylogo": False, "toImageButtonOptions": {"format": "png", "scale": 2}},
+                        )
+
+                    st.plotly_chart(
+                        observed_vs_predicted(result),
+                        width="stretch",
+                        config={"displaylogo": False, "toImageButtonOptions": {"format": "png", "scale": 2}},
+                    )
+                    st.plotly_chart(
+                        residuals_four_in_one(result, diagnostic),
+                        width="stretch",
+                        config={"displaylogo": False, "toImageButtonOptions": {"format": "png", "scale": 2}},
+                    )
+
+                    if len(result.quantitative_factors) >= 2:
+                        with st.expander("Surface de réponse et courbes de niveau", expanded=guided_quadratic):
+                            surface_cols = st.columns(2)
+                            sx = surface_cols[0].selectbox(
+                                "Facteur X",
+                                result.quantitative_factors,
+                                key=f"surface_x_{selected_response}",
+                            )
+                            sy_options = [factor for factor in result.quantitative_factors if factor != sx]
+                            sy = surface_cols[1].selectbox(
+                                "Facteur Y",
+                                sy_options,
+                                key=f"surface_y_{selected_response}",
+                            )
+                            try:
+                                surface, contour, _ = response_surface(result, sx, sy)
+                                st.plotly_chart(surface, width="stretch", config={"displaylogo": False})
+                                st.plotly_chart(contour, width="stretch", config={"displaylogo": False})
+                                if not include_quadratic:
+                                    st.caption(
+                                        "Cette surface provient d'un modèle sans termes quadratiques : elle illustre la tendance dans le domaine, mais ne prouve pas un optimum intérieur."
+                                    )
+                            except Exception as exc:
+                                st.warning(f"Surface indisponible : {exc}")
+
+                with expert_tab:
+                    summary_tab, anova_tab, effects_tab, influence_tab, tests_tab = st.tabs(
+                        ["Modèle", "ANOVA", "Coefficients", "Influence", "Tests des résidus"]
+                    )
+                    with summary_tab:
+                        st.code(result.formula, language="text")
+                        if result.curvature.get("available"):
+                            curvature_cols = st.columns(4)
+                            curvature_cols[0].metric(
+                                "Moyenne centre", format_number(result.curvature.get("mean_center"), 5)
+                            )
+                            curvature_cols[1].metric(
+                                "Moyenne sommets", format_number(result.curvature.get("mean_corner"), 5)
+                            )
+                            curvature_cols[2].metric(
+                                "Écart centre-sommets", format_number(result.curvature.get("difference"), 5)
+                            )
+                            curvature_cols[3].metric("p courbure", format_number(result.curvature.get("p"), 4))
+                        st.json(result.fit_statistics)
+                    with anova_tab:
+                        if result.anova.empty:
+                            st.warning("ANOVA indisponible pour ce modèle.")
+                        else:
+                            st.dataframe(result.anova, width="stretch", hide_index=True)
+                        st.markdown("#### Erreur pure et manque d'ajustement")
+                        st.dataframe(result.lack_of_fit, width="stretch", hide_index=True)
+                        if result.lack_of_fit["Source"].eq("Erreur pure").sum() == 0:
+                            st.warning(
+                                "Aucune erreur pure n'est estimable. Ajoutez des répétitions de combinaisons identiques pour tester le manque d'ajustement."
+                            )
+                    with effects_tab:
+                        st.dataframe(result.coefficients, width="stretch", hide_index=True)
+                        st.plotly_chart(normal_plot_standardized_effects(result), width="stretch")
+                    with influence_tab:
+                        st.plotly_chart(influence_plot(result, diagnostic), width="stretch")
+                        if "Alerte_globale" in diagnostic.influence.columns:
+                            flagged = diagnostic.influence[diagnostic.influence["Alerte_globale"]]
+                            if flagged.empty:
+                                st.success("Aucune observation ne dépasse les seuils pratiques.")
+                            else:
+                                st.dataframe(flagged, width="stretch", hide_index=True)
+                        st.markdown("#### Facteurs d'inflation de variance")
+                        st.dataframe(diagnostic.vif, width="stretch", hide_index=True)
+                    with tests_tab:
+                        st.dataframe(diagnostic.tests, width="stretch", hide_index=True)
+                        for message in diagnostic.messages:
+                            st.info(message)
+
+                with prediction_tab:
+                    st.markdown("### Prévoir une combinaison de réglages")
+                    prediction_values: dict[str, Any] = {}
+                    prediction_cols = st.columns(min(3, len(factors)))
+                    for index, factor in enumerate(factors):
+                        with prediction_cols[index % len(prediction_cols)]:
+                            label = f"{factor.name} ({factor.unit})" if factor.unit else factor.name
+                            if factor.kind == "categorical":
+                                prediction_values[factor.name] = st.selectbox(
+                                    label,
+                                    factor.physical_levels(),
+                                    key=f"predict_{selected_response}_{factor.name}",
+                                )
+                            else:
+                                prediction_values[factor.name] = st.number_input(
+                                    label,
+                                    min_value=float(factor.low),
+                                    max_value=float(factor.high),
+                                    value=float(factor.midpoint()),
+                                    key=f"predict_{selected_response}_{factor.name}",
+                                )
+                    if st.button("Calculer la prédiction", key=f"predict_button_{selected_response}"):
+                        prediction = result.predict_physical(
+                            pd.DataFrame([prediction_values]), alpha=float(alpha_value)
+                        )
+                        st.dataframe(prediction, width="stretch", hide_index=True)
+                        mean = prediction.iloc[0]["mean"]
+                        mean_low = prediction.iloc[0]["mean_ci_lower"]
+                        mean_high = prediction.iloc[0]["mean_ci_upper"]
+                        obs_low = prediction.iloc[0]["obs_ci_lower"]
+                        obs_high = prediction.iloc[0]["obs_ci_upper"]
+                        if np.isfinite(mean_low) and np.isfinite(obs_low):
+                            st.success(
+                                f"Réponse moyenne prévue : {mean:.5g}. IC de la moyenne : [{mean_low:.5g}, {mean_high:.5g}]. "
+                                f"Plage probable d'une future observation : [{obs_low:.5g}, {obs_high:.5g}]."
+                            )
+                        else:
+                            st.warning(
+                                f"Réponse prévue : {mean:.5g}. Les intervalles ne sont pas estimables avec le modèle actuel."
+                            )
+
+
+# -----------------------------------------------------------------------------
+# Onglet 4 : optimisation
+# -----------------------------------------------------------------------------
+
+with optimization_tab:
+    st.subheader("Trouver un réglage puis le confirmer")
+    models: dict[str, DOEModelResult] = st.session_state.models
+    if not models:
+        st.info("Analysez au moins une réponse dans l'onglet Analyser.")
+    else:
+        available = list(models)
+        selected = st.multiselect("Réponses à optimiser", available, default=available)
+        goals: list[ResponseGoal] = []
+
+        with st.expander(
+            "Objectifs et réglages avancés de l'optimiseur",
+            expanded=st.session_state.ui_mode == "Mode expert",
+        ):
+            for response in selected:
+                metadata_rows = st.session_state.response_table[
+                    st.session_state.response_table["Réponse"] == response
+                ]
+                metadata = metadata_rows.iloc[0] if not metadata_rows.empty else None
+                with st.container(border=True):
+                    st.markdown(f"**{response}**")
+                    cols = st.columns(5)
+                    default_goal_label = str(metadata["Objectif"]) if metadata is not None else "Cible"
+                    goal_label = cols[0].selectbox(
+                        "Objectif",
+                        ["Minimiser", "Maximiser", "Cible"],
+                        index=["Minimiser", "Maximiser", "Cible"].index(default_goal_label),
+                        key=f"goal_{response}",
+                    )
+                    observed = models[response].clean_original[response]
+                    lower_default = (
+                        float(metadata["Limite_basse"])
+                        if metadata is not None and pd.notna(metadata["Limite_basse"])
+                        else float(observed.min())
+                    )
+                    target_default = (
+                        float(metadata["Cible"])
+                        if metadata is not None and pd.notna(metadata["Cible"])
+                        else float(observed.mean())
+                    )
+                    upper_default = (
+                        float(metadata["Limite_haute"])
+                        if metadata is not None and pd.notna(metadata["Limite_haute"])
+                        else float(observed.max())
+                    )
+                    lower = cols[1].number_input("Limite basse", value=lower_default, key=f"lower_{response}")
+                    target = cols[2].number_input("Cible", value=target_default, key=f"target_{response}")
+                    upper = cols[3].number_input("Limite haute", value=upper_default, key=f"upper_{response}")
+                    importance = cols[4].number_input(
+                        "Importance", min_value=0.1, value=1.0, step=0.1, key=f"importance_{response}"
+                    )
+                    goal_map = {"Minimiser": "minimize", "Maximiser": "maximize", "Cible": "target"}
+                    goals.append(
+                        ResponseGoal(
+                            response=response,
+                            goal=goal_map[goal_label],
+                            lower=float(lower),
+                            target=float(target),
+                            upper=float(upper),
+                            importance=float(importance),
+                        )
+                    )
+            samples = st.slider(
+                "Nombre de combinaisons explorées",
+                1000,
+                50000,
+                12000 if st.session_state.ui_mode == "Parcours guidé" else 20000,
+                step=1000,
+            )
+
+        # En parcours guidé, les objectifs du tableau Réponses suffisent même si l'expander reste fermé.
+        if not goals:
+            for response in selected:
+                metadata_rows = st.session_state.response_table[
+                    st.session_state.response_table["Réponse"] == response
+                ]
+                metadata = metadata_rows.iloc[0] if not metadata_rows.empty else None
+                observed = models[response].clean_original[response]
+                goal_label = str(metadata["Objectif"]) if metadata is not None else "Cible"
+                goal_map = {"Minimiser": "minimize", "Maximiser": "maximize", "Cible": "target"}
+                goals.append(
+                    ResponseGoal(
+                        response=response,
+                        goal=goal_map[goal_label],
+                        lower=float(metadata["Limite_basse"]) if metadata is not None else float(observed.min()),
+                        target=float(metadata["Cible"]) if metadata is not None else float(observed.mean()),
+                        upper=float(metadata["Limite_haute"]) if metadata is not None else float(observed.max()),
+                        importance=1.0,
+                    )
+                )
+            samples = 12000
+
+        if selected and st.button("Rechercher le meilleur réglage", type="primary", width="stretch"):
+            try:
+                optimized = optimize_responses(models, goals, samples=int(samples), top_n=25)
+                st.session_state.optimization_results = optimized
+                st.session_state.confirmation_results = {}
+            except Exception as exc:
+                st.error(f"Optimisation impossible : {exc}")
+
+        optimized = st.session_state.optimization_results
+        if isinstance(optimized, pd.DataFrame) and not optimized.empty:
+            best = optimized.iloc[0]
+            first_model = models[selected[0]] if selected else next(iter(models.values()))
+            st.markdown("### Réglage recommandé")
+            factor_cols = st.columns(min(4, len(first_model.factors)))
+            for index, factor in enumerate(first_model.factors):
+                metadata = first_model.factor_metadata.get(factor, {})
+                unit = metadata.get("unit", "")
+                value = best[factor]
+                label = f"{factor} ({unit})" if unit else factor
+                if isinstance(value, (int, float, np.number)):
+                    factor_cols[index % len(factor_cols)].metric(label, f"{float(value):.5g}")
+                else:
+                    factor_cols[index % len(factor_cols)].metric(label, str(value))
+
+            response_cols = st.columns(max(1, len(selected)))
+            for index, response in enumerate(selected):
+                prediction = float(best[f"Prediction_{response}"])
+                desirability = float(best[f"Desirabilite_{response}"])
+                response_cols[index].metric(
+                    f"{response} prévu",
+                    f"{prediction:.5g}",
+                    delta=f"désirabilité {desirability:.3f}",
+                    delta_color="off",
+                )
+            st.success(
+                f"Désirabilité globale : {float(best['Desirabilite_globale']):.3f}. "
+                "Ce réglage reste une prévision : réalisez l'essai de confirmation ci-dessous."
+            )
+
+            with st.expander("Afficher les 25 meilleures solutions"):
+                st.dataframe(optimized, width="stretch", hide_index=True)
+
+            if len(first_model.quantitative_factors) >= 2:
+                with st.expander("Visualiser la zone recommandée", expanded=True):
+                    surface_cols = st.columns(2)
+                    sx = surface_cols[0].selectbox(
+                        "Facteur X de la surface",
+                        first_model.quantitative_factors,
+                        key="opt_surface_x",
+                    )
+                    sy_options = [factor for factor in first_model.quantitative_factors if factor != sx]
+                    sy = surface_cols[1].selectbox(
+                        "Facteur Y de la surface",
+                        sy_options,
+                        key="opt_surface_y",
+                    )
+                    recommended_point = {factor: best[factor] for factor in first_model.factors}
+                    try:
+                        surface, contour, _ = response_surface(
+                            first_model,
+                            sx,
+                            sy,
+                            recommended_point=recommended_point,
+                        )
+                        st.plotly_chart(surface, width="stretch", config={"displaylogo": False})
+                        st.plotly_chart(contour, width="stretch", config={"displaylogo": False})
+                    except Exception as exc:
+                        st.warning(f"Visualisation indisponible : {exc}")
+
+            st.markdown("### Essai de confirmation")
+            st.markdown(
+                f'''<div class="doe-card">Appliquer le réglage recommandé, attendre la stabilisation, écarter
+                <b>{st.session_state.discard_pieces} pièces</b>, puis mesurer au moins
+                <b>{max(3, st.session_state.measure_pieces)} pièces</b>. Saisir les valeurs séparées par un point-virgule.</div>''',
+                unsafe_allow_html=True,
+            )
+            confirmation_inputs: dict[str, str] = {}
+            for response in selected:
+                confirmation_inputs[response] = st.text_input(
+                    f"Mesures de confirmation — {response}",
+                    placeholder="Exemple : 20.01; 19.98; 20.03",
+                    key=f"confirmation_values_{response}",
+                )
+
+            if st.button("Vérifier la confirmation", width="stretch"):
+                assessments = {}
+                for goal in goals:
+                    response = goal.response
+                    raw = confirmation_inputs.get(response, "")
+                    try:
+                        values = [
+                            float(value.strip().replace(",", "."))
+                            for value in raw.replace("\n", ";").split(";")
+                            if value.strip()
+                        ]
+                        practical_tolerance = None
+                        if goal.goal == "target":
+                            practical_tolerance = min(
+                                abs(goal.target - goal.lower), abs(goal.upper - goal.target)
+                            )
+                        assessment = assess_confirmation(
+                            values,
+                            predicted_mean=float(best[f"Prediction_{response}"]),
+                            prediction_low=float(best[f"IP_bas_{response}"])
+                            if pd.notna(best[f"IP_bas_{response}"])
+                            else None,
+                            prediction_high=float(best[f"IP_haut_{response}"])
+                            if pd.notna(best[f"IP_haut_{response}"])
+                            else None,
+                            practical_tolerance=practical_tolerance,
+                        )
+                        assessments[response] = assessment
+                    except Exception as exc:
+                        st.error(f"Confirmation impossible pour {response} : {exc}")
+                st.session_state.confirmation_results = assessments
+
+            if st.session_state.confirmation_results:
+                for response, assessment in st.session_state.confirmation_results.items():
+                    cols = st.columns(4)
+                    cols[0].metric(f"{response} — moyenne mesurée", f"{assessment.observed_mean:.5g}")
+                    cols[1].metric("Prévision", f"{assessment.predicted_mean:.5g}")
+                    cols[2].metric("Écart", f"{assessment.absolute_error:+.5g}")
+                    cols[3].metric("Statut", assessment.status)
+                    if assessment.status == "Confirmé":
+                        st.success(assessment.message)
+                    elif assessment.status == "À investiguer":
+                        st.warning(assessment.message)
+                    else:
+                        st.info(assessment.message)
+
+
+# -----------------------------------------------------------------------------
+# Onglet 5 : rapport
+# -----------------------------------------------------------------------------
+
+with report_tab:
+    st.subheader("Rapport et export")
+    if st.session_state.design_result is None:
+        st.info("Aucun plan actif.")
+    else:
+        models = st.session_state.models
+        diagnostics = st.session_state.diagnostics
+        if not models:
+            st.warning("Le rapport peut être exporté, mais aucune analyse n'a encore été calculée.")
+        general_recommendations = [
+            "Vérifier la stabilité du procédé et du système de mesure avant de conclure.",
+            "Conserver la randomisation ou justifier toute restriction d'ordre.",
+            "Réaliser au moins un essai de confirmation au réglage recommandé.",
+        ]
+        pdf = build_pdf_report(
+            project_name=st.session_state.project_name,
+            design=st.session_state.experiment_data,
+            models=models,
+            diagnostics=diagnostics,
+            design_metadata=st.session_state.design_result.metadata,
+            recommendations=general_recommendations,
+            optimization=st.session_state.optimization_results
+            if isinstance(st.session_state.optimization_results, pd.DataFrame)
+            else None,
+            confirmation=st.session_state.confirmation_results,
+        )
+        st.download_button(
+            "Télécharger le rapport PDF",
+            pdf,
+            file_name="rapport_doe_v12_final.pdf",
+            mime="application/pdf",
+            type="primary",
+        )
+        sheets: dict[str, pd.DataFrame] = {
+            "Essais": st.session_state.experiment_data,
+            "Plan codé": st.session_state.design_result.coded_design,
+            "Facteurs": st.session_state.factor_table,
+            "Réponses": st.session_state.response_table,
+        }
+        for response, model in models.items():
+            safe = response[:18]
+            sheets[f"ANOVA {safe}"] = model.anova
+            sheets[f"Coefficients {safe}"] = model.coefficients
+            sheets[f"Influence {safe}"] = diagnostics[response].influence
+        if isinstance(st.session_state.optimization_results, pd.DataFrame) and not st.session_state.optimization_results.empty:
+            sheets["Optimisation"] = st.session_state.optimization_results
+        if st.session_state.confirmation_results:
+            sheets["Confirmation"] = pd.DataFrame(
+                [
+                    {
+                        "Réponse": response,
+                        "Moyenne mesurée": assessment.observed_mean,
+                        "Prévision": assessment.predicted_mean,
+                        "Écart": assessment.absolute_error,
+                        "Statut": assessment.status,
+                    }
+                    for response, assessment in st.session_state.confirmation_results.items()
+                ]
+            )
+        st.download_button(
+            "Télécharger le dossier statistique Excel",
+            dataframe_to_excel_bytes(sheets),
+            file_name="dossier_statistique_doe_v12_final.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )

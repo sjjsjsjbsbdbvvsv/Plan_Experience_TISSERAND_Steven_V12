@@ -1,0 +1,394 @@
+{
+  "project_name": "Exemple injection plastique — plan 2^4",
+  "factors": [
+    {
+      "Nom": "Température moule",
+      "Type": "Quantitatif",
+      "Unité": "°C",
+      "Bas": 30,
+      "Centre": 40,
+      "Haut": 50,
+      "Niveaux_personnalisés": "",
+      "Difficile_à_changer": false
+    },
+    {
+      "Nom": "Pression maintien",
+      "Type": "Quantitatif",
+      "Unité": "bar",
+      "Bas": 300,
+      "Centre": 400,
+      "Haut": 500,
+      "Niveaux_personnalisés": "",
+      "Difficile_à_changer": false
+    },
+    {
+      "Nom": "Temps maintien",
+      "Type": "Quantitatif",
+      "Unité": "s",
+      "Bas": 4,
+      "Centre": 7,
+      "Haut": 10,
+      "Niveaux_personnalisés": "",
+      "Difficile_à_changer": false
+    },
+    {
+      "Nom": "Vitesse injection",
+      "Type": "Quantitatif",
+      "Unité": "mm/s",
+      "Bas": 40,
+      "Centre": 60,
+      "Haut": 80,
+      "Niveaux_personnalisés": "",
+      "Difficile_à_changer": false
+    }
+  ],
+  "responses": [
+    {
+      "Réponse": "Masse pièce",
+      "Unité": "g",
+      "Objectif": "Cible",
+      "Limite_basse": 19.7,
+      "Cible": 20.0,
+      "Limite_haute": 20.3
+    }
+  ],
+  "metadata": {
+    "plan_type": "factorial_full",
+    "name": "Plan factoriel complet",
+    "runs": 16,
+    "randomized": true,
+    "seed": 2026,
+    "blocks": 1
+  },
+  "experiment_data": [
+    {
+      "StdOrder": 12,
+      "RunOrder": 1,
+      "Block": 1,
+      "Température moule": 50,
+      "Pression maintien": 300,
+      "Temps maintien": 10,
+      "Vitesse injection": 80,
+      "Masse pièce": 20.01017193812105,
+      "Observation atelier": NaN
+    },
+    {
+      "StdOrder": 13,
+      "RunOrder": 2,
+      "Block": 1,
+      "Température moule": 50,
+      "Pression maintien": 500,
+      "Temps maintien": 4,
+      "Vitesse injection": 40,
+      "Masse pièce": 20.396014282088466,
+      "Observation atelier": NaN
+    },
+    {
+      "StdOrder": 7,
+      "RunOrder": 3,
+      "Block": 1,
+      "Température moule": 30,
+      "Pression maintien": 500,
+      "Temps maintien": 10,
+      "Vitesse injection": 40,
+      "Masse pièce": 19.942591841260025,
+      "Observation atelier": NaN
+    },
+    {
+      "StdOrder": 2,
+      "RunOrder": 4,
+      "Block": 1,
+      "Température moule": 30,
+      "Pression maintien": 300,
+      "Temps maintien": 4,
+      "Vitesse injection": 80,
+      "Masse pièce": 19.62489429275272,
+      "Observation atelier": NaN
+    },
+    {
+      "StdOrder": 3,
+      "RunOrder": 5,
+      "Block": 1,
+      "Température moule": 30,
+      "Pression maintien": 300,
+      "Temps maintien": 10,
+      "Vitesse injection": 40,
+      "Masse pièce": 19.785957368523206,
+      "Observation atelier": NaN
+    },
+    {
+      "StdOrder": 1,
+      "RunOrder": 6,
+      "Block": 1,
+      "Température moule": 30,
+      "Pression maintien": 300,
+      "Temps maintien": 4,
+      "Vitesse injection": 40,
+      "Masse pièce": 19.44269881286952,
+      "Observation atelier": NaN
+    },
+    {
+      "StdOrder": 10,
+      "RunOrder": 7,
+      "Block": 1,
+      "Température moule": 50,
+      "Pression maintien": 300,
+      "Temps maintien": 4,
+      "Vitesse injection": 80,
+      "Masse pièce": 19.70220126679524,
+      "Observation atelier": NaN
+    },
+    {
+      "StdOrder": 15,
+      "RunOrder": 8,
+      "Block": 1,
+      "Température moule": 50,
+      "Pression maintien": 500,
+      "Temps maintien": 10,
+      "Vitesse injection": 40,
+      "Masse pièce": 20.51759588419447,
+      "Observation atelier": NaN
+    },
+    {
+      "StdOrder": 9,
+      "RunOrder": 9,
+      "Block": 1,
+      "Température moule": 50,
+      "Pression maintien": 300,
+      "Temps maintien": 4,
+      "Vitesse injection": 40,
+      "Masse pièce": 19.56330849244489,
+      "Observation atelier": NaN
+    },
+    {
+      "StdOrder": 14,
+      "RunOrder": 10,
+      "Block": 1,
+      "Température moule": 50,
+      "Pression maintien": 500,
+      "Temps maintien": 4,
+      "Vitesse injection": 80,
+      "Masse pièce": 20.524352278470925,
+      "Observation atelier": NaN
+    },
+    {
+      "StdOrder": 4,
+      "RunOrder": 11,
+      "Block": 1,
+      "Température moule": 30,
+      "Pression maintien": 300,
+      "Temps maintien": 10,
+      "Vitesse injection": 80,
+      "Masse pièce": 19.928001695500228,
+      "Observation atelier": NaN
+    },
+    {
+      "StdOrder": 6,
+      "RunOrder": 12,
+      "Block": 1,
+      "Température moule": 30,
+      "Pression maintien": 500,
+      "Temps maintien": 4,
+      "Vitesse injection": 80,
+      "Masse pièce": 20.022867630144347,
+      "Observation atelier": NaN
+    },
+    {
+      "StdOrder": 16,
+      "RunOrder": 13,
+      "Block": 1,
+      "Température moule": 50,
+      "Pression maintien": 500,
+      "Temps maintien": 10,
+      "Vitesse injection": 80,
+      "Masse pièce": 20.64839680160915,
+      "Observation atelier": NaN
+    },
+    {
+      "StdOrder": 8,
+      "RunOrder": 14,
+      "Block": 1,
+      "Température moule": 30,
+      "Pression maintien": 500,
+      "Temps maintien": 10,
+      "Vitesse injection": 80,
+      "Masse pièce": 20.127863085920357,
+      "Observation atelier": NaN
+    },
+    {
+      "StdOrder": 5,
+      "RunOrder": 15,
+      "Block": 1,
+      "Température moule": 30,
+      "Pression maintien": 500,
+      "Temps maintien": 4,
+      "Vitesse injection": 40,
+      "Masse pièce": 19.87402290806664,
+      "Observation atelier": NaN
+    },
+    {
+      "StdOrder": 11,
+      "RunOrder": 16,
+      "Block": 1,
+      "Température moule": 50,
+      "Pression maintien": 300,
+      "Temps maintien": 10,
+      "Vitesse injection": 40,
+      "Masse pièce": 19.874649540137025,
+      "Observation atelier": NaN
+    }
+  ],
+  "coded_design": [
+    {
+      "StdOrder": 12,
+      "RunOrder": 1,
+      "Block": 1,
+      "Température moule": 1,
+      "Pression maintien": -1,
+      "Temps maintien": 1,
+      "Vitesse injection": 1
+    },
+    {
+      "StdOrder": 13,
+      "RunOrder": 2,
+      "Block": 1,
+      "Température moule": 1,
+      "Pression maintien": 1,
+      "Temps maintien": -1,
+      "Vitesse injection": -1
+    },
+    {
+      "StdOrder": 7,
+      "RunOrder": 3,
+      "Block": 1,
+      "Température moule": -1,
+      "Pression maintien": 1,
+      "Temps maintien": 1,
+      "Vitesse injection": -1
+    },
+    {
+      "StdOrder": 2,
+      "RunOrder": 4,
+      "Block": 1,
+      "Température moule": -1,
+      "Pression maintien": -1,
+      "Temps maintien": -1,
+      "Vitesse injection": 1
+    },
+    {
+      "StdOrder": 3,
+      "RunOrder": 5,
+      "Block": 1,
+      "Température moule": -1,
+      "Pression maintien": -1,
+      "Temps maintien": 1,
+      "Vitesse injection": -1
+    },
+    {
+      "StdOrder": 1,
+      "RunOrder": 6,
+      "Block": 1,
+      "Température moule": -1,
+      "Pression maintien": -1,
+      "Temps maintien": -1,
+      "Vitesse injection": -1
+    },
+    {
+      "StdOrder": 10,
+      "RunOrder": 7,
+      "Block": 1,
+      "Température moule": 1,
+      "Pression maintien": -1,
+      "Temps maintien": -1,
+      "Vitesse injection": 1
+    },
+    {
+      "StdOrder": 15,
+      "RunOrder": 8,
+      "Block": 1,
+      "Température moule": 1,
+      "Pression maintien": 1,
+      "Temps maintien": 1,
+      "Vitesse injection": -1
+    },
+    {
+      "StdOrder": 9,
+      "RunOrder": 9,
+      "Block": 1,
+      "Température moule": 1,
+      "Pression maintien": -1,
+      "Temps maintien": -1,
+      "Vitesse injection": -1
+    },
+    {
+      "StdOrder": 14,
+      "RunOrder": 10,
+      "Block": 1,
+      "Température moule": 1,
+      "Pression maintien": 1,
+      "Temps maintien": -1,
+      "Vitesse injection": 1
+    },
+    {
+      "StdOrder": 4,
+      "RunOrder": 11,
+      "Block": 1,
+      "Température moule": -1,
+      "Pression maintien": -1,
+      "Temps maintien": 1,
+      "Vitesse injection": 1
+    },
+    {
+      "StdOrder": 6,
+      "RunOrder": 12,
+      "Block": 1,
+      "Température moule": -1,
+      "Pression maintien": 1,
+      "Temps maintien": -1,
+      "Vitesse injection": 1
+    },
+    {
+      "StdOrder": 16,
+      "RunOrder": 13,
+      "Block": 1,
+      "Température moule": 1,
+      "Pression maintien": 1,
+      "Temps maintien": 1,
+      "Vitesse injection": 1
+    },
+    {
+      "StdOrder": 8,
+      "RunOrder": 14,
+      "Block": 1,
+      "Température moule": -1,
+      "Pression maintien": 1,
+      "Temps maintien": 1,
+      "Vitesse injection": 1
+    },
+    {
+      "StdOrder": 5,
+      "RunOrder": 15,
+      "Block": 1,
+      "Température moule": -1,
+      "Pression maintien": 1,
+      "Temps maintien": -1,
+      "Vitesse injection": -1
+    },
+    {
+      "StdOrder": 11,
+      "RunOrder": 16,
+      "Block": 1,
+      "Température moule": 1,
+      "Pression maintien": -1,
+      "Temps maintien": 1,
+      "Vitesse injection": -1
+    }
+  ],
+  "study_goal": "Comprendre les effets",
+  "maximum_runs": 20,
+  "protocol": {
+    "stabilization_minutes": 5,
+    "discard_pieces": 5,
+    "measure_pieces": 3
+  }
+}

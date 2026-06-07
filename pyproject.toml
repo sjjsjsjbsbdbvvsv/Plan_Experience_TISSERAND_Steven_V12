@@ -1,0 +1,10 @@
+[project]
+name = "plan-experience-tisserand-v12-final"
+version = "12.0.0"
+description = "Application Streamlit guidée et experte de plans d'expériences industriels"
+requires-python = ">=3.10"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "-ra"

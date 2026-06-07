@@ -1,0 +1,47 @@
+RAPPORT DE VALIDATION — PLAN D'EXPÉRIENCE TISSERAND V12 FINALE
+Date : 6 juin 2026
+
+1. TESTS AUTOMATISÉS
+- Commande : python -m pytest -q
+- Résultat : 24 tests réussis
+- Plans contrôlés : Hadamard, Taguchi L4/L8/L9/L16/L18/L27, factoriel complet, CCD, Box-Behnken
+- Modélisation : ANOVA, coefficients, R² prédit par PRESS, erreur pure, manque d'ajustement
+- Cas limites : modèle saturé, statistiques non estimables, noms de facteurs industriels
+- Prédiction : conversion unités codées vers unités atelier, IC et IP
+- Optimisation : désirabilité, sommets du domaine, intervalles des solutions
+- Confirmation : comparaison prévu / mesuré
+- Graphiques : création des vues principales et des résidus
+- Interface : démarrage Streamlit et génération du plan guidé 2^4
+
+2. RÉFÉRENCE MINITAB
+- Cas publié « Système de commande × Emballage », 12 essais
+- Coefficients reproduits : constante, deux effets principaux et interaction
+- R², R² ajusté et R² prédit reproduits aux tolérances numériques du test
+
+3. TEST INTERACTIF STREAMLIT
+- Application chargée sans exception
+- Cinq onglets présents
+- Plan recommandé par défaut : factoriel complet 2^4, 16 essais
+- Saisie de réponses simulées : 16/16
+- Ajustement du modèle : réussi
+- Neuf graphiques dynamiques affichés
+- Optimisation en unités physiques : réussie
+- Surfaces et courbes de niveau : réussies
+
+4. EXPORTS
+- PDF : fichier valide, ouverture vérifiée
+- Excel : feuilles Essais, Plan codé, ANOVA, Coefficients, Optimisation vérifiées
+- HTML : sept graphiques dynamiques Plotly vérifiés
+- JSON/CSV : fonctions conservées dans l'application
+
+5. SÉCURITÉS
+- Randomisation active par défaut
+- Plans contrôlés avant activation
+- Box-Behnken interdit sous trois facteurs
+- Valeurs p, intervalles et R² prédit masqués pour les modèles saturés
+- Diagnostics désactivés lorsqu'ils ne sont pas statistiquement estimables
+- Optimisation limitée au domaine expérimental
+- Essai de confirmation intégré
+
+6. LIMITE DE VALIDATION
+Le cas de référence Minitab publié est reproduit. Une validation complémentaire avec les projets Minitab industriels de l'utilisateur reste recommandée pour comparer chaque plan et chaque option spécifique avant utilisation en production série.
