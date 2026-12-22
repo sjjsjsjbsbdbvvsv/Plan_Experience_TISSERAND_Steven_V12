@@ -67,6 +67,42 @@ def individual_desirability(values: np.ndarray, goal: ResponseGoal) -> np.ndarra
     return np.clip(desirability, 0.0, 1.0)
 
 
+def _categorical_combinations(result: DOEModelResult) -> list[tuple]:
+    levels = []
+    for factor in result.categorical_factors:
+        known = list(result.factor_metadata.get(factor, {}).get("levels") or [])
+        levels.append(known or result.clean_original[factor].dropna().unique().tolist())
+    return list(product(*levels))
+
+
+def _shared_domain(models: dict[str, DOEModelResult]) -> tuple[np.ndarray, np.ndarray]:
+    first = next(iter(models.values()))
+    bounds = [first.physical_domain(factor) for factor in first.quantitative_factors]
+    return (
+        np.array([float(low) for low, _ in bounds]),
+        np.array([float(high) for _, high in bounds]),
+    )
+
+
+def _respect_domain(
+    values: np.ndarray, low: np.ndarray, high: np.ndarray, mixture: np.ndarray, integer: np.ndarray
+) -> np.ndarray:
+    """Ramène des réglages dans leurs limites, et la somme des proportions à 1."""
+    values = np.clip(values, low, high)
+    if mixture.any():
+        for _ in range(100):
+            gap = 1 - values[:, mixture].sum(axis=1, keepdims=True)
+            if np.all(np.abs(gap) < 1e-12):
+                break
+            # On répartit l'écart selon la place qu'il reste à chaque composant.
+            parts = values[:, mixture]
+            room = np.where(gap > 0, high[mixture] - parts, parts - low[mixture])
+            total = np.maximum(room.sum(axis=1, keepdims=True), 1e-300)
+            values[:, mixture] = np.clip(parts + gap * room / total, low[mixture], high[mixture])
+    values[:, integer] = np.round(values[:, integer])
+    return values
+
+
 def _candidate_space(
     models: dict[str, DOEModelResult],
     *,
@@ -76,68 +112,85 @@ def _candidate_space(
     first = next(iter(models.values()))
     rng = np.random.default_rng(seed)
     quantitative = first.quantitative_factors
-    categorical = first.categorical_factors
+    low, high = _shared_domain(models)
+    mixture, integer = _factor_masks(first)
+    combinations = _categorical_combinations(first)
+    per_combination = max(50, int(np.ceil(samples / len(combinations))))
 
-    categorical_levels = []
-    for factor in categorical:
-        metadata = first.factor_metadata.get(factor, {})
-        levels = list(metadata.get("levels") or [])
-        if not levels:
-            levels = first.clean_original[factor].dropna().unique().tolist()
-        categorical_levels.append(levels)
-    categorical_combinations = list(product(*categorical_levels)) if categorical_levels else [()]
-    per_combination = max(50, int(np.ceil(samples / len(categorical_combinations))))
+    # Les sommets et le centre s'ajoutent au tirage : un optimum est souvent sur une frontière.
+    fixed = [first.model_to_physical(pd.DataFrame(0.0, index=[0], columns=quantitative)).to_numpy()]
+    if mixture.any():
+        fixed = [((low + high) / 2)[None, :]]
+    if 0 < len(quantitative) <= 12:
+        fixed.append(np.array(list(product(*zip(low, high)))))
 
     frames: list[pd.DataFrame] = []
-    for combination in categorical_combinations:
-        frame = pd.DataFrame(index=range(per_combination))
-        for factor in quantitative:
-            minimum, maximum = first.physical_domain(factor)
-            minimum = float(minimum)
-            maximum = float(maximum)
-            frame[factor] = rng.uniform(minimum, maximum, size=per_combination)
-        for factor, level in zip(categorical, combination):
+    for combination in combinations:
+        random = rng.uniform(low, high, size=(per_combination, len(quantitative)))
+        if mixture.any():
+            # Un tirage de Dirichlet couvre régulièrement tous les mélanges possibles.
+            shares = rng.dirichlet(np.ones(int(mixture.sum())), size=per_combination)
+            random[:, mixture] = low[mixture] + shares * (1 - low[mixture].sum())
+        values = _respect_domain(np.vstack([*fixed, random]), low, high, mixture, integer)
+        frame = pd.DataFrame(values, columns=quantitative)
+        for factor, level in zip(first.categorical_factors, combination):
             frame[factor] = level
         frames.append(frame[first.factors])
+    return pd.concat(frames, ignore_index=True).drop_duplicates(ignore_index=True)
 
-    candidates = pd.concat(frames, ignore_index=True).iloc[:samples].reset_index(drop=True)
 
-    # Ajoute explicitement les sommets et le centre. Cela évite qu'une recherche
-    # aléatoire manque un optimum situé sur la frontière d'un modèle linéaire.
-    if len(quantitative) <= 12:
-        extremes = []
-        for factor in quantitative:
-            extremes.append(
-                [
-                    float(first.physical_domain(factor)[0]),
-                    float(first.physical_domain(factor)[1]),
-                ]
-            )
-        deterministic_rows = []
-        for quantitative_values in product(*extremes) if extremes else [()]:
-            for categorical_values in categorical_combinations:
-                row = dict(zip(quantitative, quantitative_values))
-                row.update(dict(zip(categorical, categorical_values)))
-                deterministic_rows.append(row)
-        center_row = {}
-        for factor in quantitative:
-            metadata = first.factor_metadata.get(factor, {})
-            if metadata:
-                center_row[factor] = float(metadata.get("center", sum(first.physical_domain(factor)) / 2))
-            else:
-                center_row[factor] = float(first.clean_original[factor].median())
-        for combination in categorical_combinations:
-            row = dict(center_row)
-            row.update(dict(zip(categorical, combination)))
-            deterministic_rows.append(row)
-        deterministic = pd.DataFrame(deterministic_rows, columns=first.factors)
-        candidates = pd.concat([deterministic, candidates], ignore_index=True).drop_duplicates()
+def _factor_masks(result: DOEModelResult) -> tuple[np.ndarray, np.ndarray]:
+    names = result.quantitative_factors
+    return (
+        np.array([name in result.config.mixture_factors for name in names], dtype=bool),
+        np.array(
+            [result.factor_metadata.get(name, {}).get("kind") == "integer" for name in names],
+            dtype=bool,
+        ),
+    )
 
-    for factor in quantitative:
-        if first.factor_metadata.get(factor, {}).get("kind") == "integer":
-            candidates[factor] = candidates[factor].round()
 
-    return candidates[first.factors].drop_duplicates().reset_index(drop=True)
+def _score(
+    candidates: pd.DataFrame, models: dict[str, DOEModelResult], goals: list[ResponseGoal]
+) -> pd.DataFrame:
+    """Ajoute à chaque réglage ses prévisions et sa désirabilité."""
+    scored = candidates.copy()
+    weighted_log = np.zeros(len(scored))
+    total_importance = 0.0
+    for goal in goals:
+        mean = models[goal.response].predict_physical(candidates)["mean"].to_numpy(dtype=float)
+        desirability = np.nan_to_num(individual_desirability(mean, goal))
+        scored[f"Prediction_{goal.response}"] = mean
+        scored[f"Desirabilite_{goal.response}"] = desirability
+        importance = max(float(goal.importance), 1e-9)
+        weighted_log += importance * np.log(np.clip(desirability, 1e-12, 1.0))
+        total_importance += importance
+    scored["Desirabilite_globale"] = np.exp(weighted_log / total_importance)
+    return scored
+
+
+def _refine(
+    scored: pd.DataFrame,
+    models: dict[str, DOEModelResult],
+    goals: list[ResponseGoal],
+    rng: np.random.Generator,
+) -> pd.DataFrame:
+    """Cherche de plus en plus près autour des meilleurs réglages déjà trouvés."""
+    first = next(iter(models.values()))
+    names = first.quantitative_factors
+    if not names:
+        return scored
+    low, high = _shared_domain(models)
+    mixture, integer = _factor_masks(first)
+    for width in (0.1, 0.03, 0.01, 0.003, 0.001):
+        starts = scored.nlargest(5, "Desirabilite_globale")
+        nearby = starts.loc[starts.index.repeat(200), first.factors].reset_index(drop=True)
+        values = nearby[names].to_numpy(dtype=float)
+        # Un facteur sur deux reste en place, ce qui permet de longer une frontière.
+        moves = rng.normal(0, width, values.shape) * (high - low) * rng.integers(0, 2, values.shape)
+        nearby[names] = _respect_domain(values + moves, low, high, mixture, integer)
+        scored = pd.concat([scored, _score(nearby, models, goals)], ignore_index=True)
+    return scored
 
 
 def optimize_responses(
@@ -155,21 +208,16 @@ def optimize_responses(
         raise ValueError(f"Modèles manquants : {', '.join(missing_models)}")
 
     candidates = _candidate_space(models, samples=samples, seed=seed)
-    weighted_log = np.zeros(len(candidates), dtype=float)
-    total_importance = 0.0
-
-    for goal in goals:
-        prediction = models[goal.response].predict_physical(candidates)
-        mean = prediction["mean"].to_numpy(dtype=float)
-        desirability = individual_desirability(mean, goal)
-        candidates[f"Prediction_{goal.response}"] = mean
-        candidates[f"Desirabilite_{goal.response}"] = desirability
-        importance = max(float(goal.importance), 1e-9)
-        weighted_log += importance * np.log(np.clip(desirability, 1e-12, 1.0))
-        total_importance += importance
-
-    candidates["Desirabilite_globale"] = np.exp(weighted_log / total_importance)
-    best = candidates.sort_values("Desirabilite_globale", ascending=False).head(top_n).reset_index(drop=True)
+    scored = _refine(
+        _score(candidates, models, goals), models, goals, np.random.default_rng(seed + 1)
+    )
+    factors = next(iter(models.values())).factors
+    best = (
+        scored.sort_values("Desirabilite_globale", ascending=False)
+        .drop_duplicates(factors)
+        .head(top_n)
+        .reset_index(drop=True)
+    )
 
     # Intervalles des meilleures solutions seulement, pour garder une exécution rapide.
     for goal in goals:

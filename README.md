@@ -1,4 +1,4 @@
-# Plan d'Expérience TISSERAND — V12.2
+# Plan d'Expérience TISSERAND — V13 (moteur)
 
 Application Streamlit destinée à préparer, exécuter, analyser et optimiser des plans d'expériences industriels, avec un parcours particulièrement adapté à l'injection plastique.
 
@@ -42,7 +42,7 @@ Conserve l'accès aux fonctions de la V11 :
 - diagrammes des interactions ;
 - valeurs observées contre valeurs prédites avec R² et R² prédit ;
 - graphiques des résidus quatre-en-un ;
-- résidus studentisés, leviers, distance de Cook et DFFITS ;
+- résidus standardisés, leviers, distance de Cook et DFFITS ;
 - surfaces de réponse 3D ;
 - courbes de niveau avec zone recommandée.
 
@@ -51,6 +51,10 @@ Chaque graphique Plotly peut être téléchargé en PNG depuis sa barre d'outils
 ## Plans disponibles
 
 - plan factoriel complet à plusieurs niveaux ;
+- plan factoriel fractionnaire, avec la liste des effets confondus ;
+- Plackett-Burman (12 à 48 essais) et criblage définitif ;
+- regroupement des essais pour les facteurs difficiles à changer ;
+- plans D-optimaux avec limites et combinaisons interdites, plans de mélange (moteur seulement) ;
 - criblage Hadamard ;
 - Taguchi L4, L8, L9, L16, L18 et L27 ;
 - plan composite centré face centrée ou rotatable ;

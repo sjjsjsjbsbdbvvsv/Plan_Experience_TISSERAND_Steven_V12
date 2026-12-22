@@ -26,6 +26,11 @@ def assess_confirmation(
     prediction_high: float | None = None,
     practical_tolerance: float | None = None,
 ) -> ConfirmationAssessment:
+    """Compare la moyenne des mesures à la prévision.
+
+    L'intervalle doit être celui d'une moyenne d'autant d'essais :
+    ``predict_physical(reglage, future_n=len(values))``.
+    """
     array = np.asarray(list(values), dtype=float)
     array = array[np.isfinite(array)]
     if len(array) == 0:
@@ -56,6 +61,9 @@ def assess_confirmation(
     else:
         status = "Informatif"
         message = "La moyenne mesurée est comparée à la prévision, mais aucun critère d'acceptation n'est disponible."
+
+    if len(array) < 3:
+        message += " Trois essais au moins rendent cette vérification plus sûre."
 
     return ConfirmationAssessment(
         n=len(array),

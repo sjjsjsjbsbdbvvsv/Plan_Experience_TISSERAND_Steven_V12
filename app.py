@@ -37,6 +37,8 @@ from doe.plots import (
     response_surface,
 )
 from doe.reporting import build_pdf_report, dataframe_to_excel_bytes
+from doe.screening import alias_structure, definitive_screening, fractional_factorial, plackett_burman
+from doe.splitplot import split_plot_design
 from doe.storage import (
     OBSERVATION_COLUMN,
     apply_edits,
@@ -48,7 +50,7 @@ from doe.storage import (
 )
 from doe.validation import DesignValidation, validate_design
 
-st.set_page_config(page_title="DOE TISSERAND V12.2", layout="wide", page_icon="🧪")
+st.set_page_config(page_title="DOE TISSERAND V13 (moteur)", layout="wide", page_icon="🧪")
 
 
 # -----------------------------------------------------------------------------
@@ -301,6 +303,23 @@ def create_design(
             center_points=center_points,
             blocks=blocks,
         )
+    elif plan_label == "Factoriel fractionnaire":
+        result = fractional_factorial(
+            factors,
+            runs=hadamard_runs,
+            center_points=center_points,
+            randomize=randomize,
+            seed=seed,
+            blocks=blocks,
+        )
+    elif plan_label == "Plackett-Burman":
+        result = plackett_burman(
+            factors, runs=None, center_points=center_points, randomize=randomize, seed=seed, blocks=blocks
+        )
+    elif plan_label == "Criblage définitif":
+        result = definitive_screening(
+            factors, center_points=max(1, center_points), randomize=randomize, seed=seed, blocks=blocks
+        )
     elif plan_label == "Taguchi":
         result = taguchi_design(
             factors,
@@ -329,7 +348,12 @@ def create_design(
     else:
         raise ValueError(f"Type de plan inconnu : {plan_label}")
 
-    if replicates > 1:
+    if any(factor.hard_to_change for factor in factors):
+        result.metadata["blocks"] = requested_blocks
+        result = split_plot_design(
+            result, factors, replicates=max(2, replicates), randomize=randomize, seed=seed
+        )
+    elif replicates > 1:
         result.metadata["blocks"] = requested_blocks
         result = replicate_design(result, replicates=replicates, seed=seed)
     result.metadata["plan_id"] = new_token()
@@ -368,12 +392,15 @@ def activate_design(result: DesignResult, validation: DesignValidation, source: 
     autosave()
 
 
+_SCREENING_PLANS = {"screening_hadamard", "fractional_factorial", "plackett_burman"}
+
+
 def validation_for_plan(result: DesignResult) -> DesignValidation:
-    rsm = result.metadata.get("plan_type") in {"ccd", "box_behnken"}
+    rsm = result.metadata.get("plan_type") in {"ccd", "box_behnken", "definitive_screening"}
     coded = result.coded_design
-    if result.metadata.get("plan_type") == "screening_hadamard" and result.metadata.get("center_points"):
+    if result.metadata.get("plan_type") in _SCREENING_PLANS and result.metadata.get("center_points"):
         # Les points centraux s'ajoutent à la table : l'équilibre se juge sur les sommets.
-        names = [name for name in coded if name not in {"StdOrder", "RunOrder", "Block", "Replicate"}]
+        names = [name for name in coded if name not in {"StdOrder", "RunOrder", "Block", "WholePlot", "Replicate"}]
         coded = coded[(coded[names] != 0).any(axis=1)]
     return validate_design(coded, require_pairwise_balance=not rsm)
 
@@ -517,7 +544,7 @@ def load_project_json(uploaded: Any) -> None:
     if not design.empty and not coded.empty:
         factor_columns = [factor.name for factor in factor_specs_from_table(st.session_state.factor_table)]
         physical_design = design[
-            [column for column in ["StdOrder", "RunOrder", "Block", "Replicate", *factor_columns] if column in design]
+            [column for column in ["StdOrder", "RunOrder", "Block", "WholePlot", "Replicate", *factor_columns] if column in design]
         ].copy()
         metadata.setdefault("plan_id", new_token())
         for response in response_names():
@@ -595,6 +622,14 @@ def single_run_entry(responses: list[str]) -> None:
         title += f" — bloc {row['Block']}"
         if position and data.loc[data["RunOrder"].astype(int) == runs[position - 1], "Block"].iloc[0] != row["Block"]:
             st.info(f"Début du bloc {row['Block']} : terminez le bloc précédent avant de continuer.")
+    if "WholePlot" in data and (
+        position == 0
+        or data.loc[data["RunOrder"].astype(int) == runs[position - 1], "WholePlot"].iloc[0] != row["WholePlot"]
+    ):
+        st.info(
+            "Nouveau groupe d'essais : refaites entièrement le réglage des facteurs difficiles à changer, "
+            "même si la valeur est la même."
+        )
     st.markdown(f"### {title}")
 
     lines = []
@@ -709,7 +744,7 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-st.title("Plan d'Expérience TISSERAND — V12.2")
+st.title("Plan d'Expérience TISSERAND — V13 (moteur)")
 st.caption(
     "Créer le plan, saisir les essais, comprendre les facteurs influents, prévoir les réponses, "
     "optimiser les réglages et confirmer le résultat — avec un parcours guidé et tous les détails experts disponibles."
@@ -926,6 +961,9 @@ with configuration_tab:
                 "Type de plan",
                 [
                     "Factoriel complet",
+                    "Factoriel fractionnaire",
+                    "Plackett-Burman",
+                    "Criblage définitif",
                     "Criblage Hadamard",
                     "Taguchi",
                     "Plan composite centré (CCD)",
@@ -948,7 +986,7 @@ with configuration_tab:
                 "Table Taguchi", ["L4", "L8", "L9", "L16", "L18", "L27"], key="custom_taguchi"
             )
             custom_hadamard_runs = st.selectbox(
-                "Essais Hadamard", [4, 8, 16, 32, 64], index=2, key="custom_hadamard"
+                "Essais (fractionnaire ou Hadamard)", [4, 8, 16, 32, 64], index=2, key="custom_hadamard"
             )
             custom_alpha_mode = st.selectbox(
                 "CCD — points axiaux", ["Face centrée", "Rotatable"], key="custom_alpha_mode"
@@ -990,6 +1028,12 @@ with configuration_tab:
         metric_cols[3].metric("Randomisé", "Oui" if result.metadata.get("randomized") else "Non")
         st.dataframe(result.design, width="stretch", hide_index=True)
 
+        if result.metadata.get("plan_type") in {"fractional_factorial", "plackett_burman"}:
+            names = [factor.name for factor in factor_specs_from_table(st.session_state.factor_table)]
+            with st.expander("Effets que ce plan ne peut pas séparer"):
+                st.dataframe(
+                    alias_structure(result.coded_design[names]), width="stretch", hide_index=True
+                )
         if result.design["Block"].nunique() > 1:
             factor_columns = [
                 factor.name for factor in factor_specs_from_table(st.session_state.factor_table)
@@ -1150,7 +1194,7 @@ with analysis_tab:
         else:
             selected_response = st.selectbox("Réponse à analyser", responses, key="analysis_response")
             plan_type = st.session_state.design_result.metadata.get("plan_type")
-            guided_interactions = plan_type not in {"screening_hadamard", "taguchi"}
+            guided_interactions = plan_type not in {"screening_hadamard", "plackett_burman", "definitive_screening", "taguchi"}
             guided_quadratic = plan_type in {"ccd", "box_behnken"}
 
             with st.expander(
@@ -1195,6 +1239,7 @@ with analysis_tab:
             if st.button("Analyser la réponse", type="primary", width="stretch"):
                 try:
                     frame = analysis_frame(use_coded)
+                    design_metadata = st.session_state.design_result.metadata
                     model_result = fit_doe_model(
                         frame,
                         response=selected_response,
@@ -1204,7 +1249,8 @@ with analysis_tab:
                             include_interactions=include_interactions,
                             include_quadratic=include_quadratic,
                             alpha=float(alpha_value),
-                            anova_type=2,
+                            hard_factors=design_metadata.get("hard_factors", []),
+                            whole_plot_column="WholePlot" if design_metadata.get("split_plot") else None,
                             block_column=None if block_value == "Aucun" else block_value,
                         ),
                         model_units="coded" if use_coded else "physical",
@@ -1643,15 +1689,15 @@ with optimization_tab:
                             practical_tolerance = min(
                                 abs(goal.target - goal.lower), abs(goal.upper - goal.target)
                             )
+                        model = st.session_state.models[response]
+                        interval = model.predict_physical(
+                            pd.DataFrame([best[model.factors]]), future_n=max(1, len(values))
+                        ).iloc[0]
                         assessment = assess_confirmation(
                             values,
                             predicted_mean=float(best[f"Prediction_{response}"]),
-                            prediction_low=float(best[f"IP_bas_{response}"])
-                            if pd.notna(best[f"IP_bas_{response}"])
-                            else None,
-                            prediction_high=float(best[f"IP_haut_{response}"])
-                            if pd.notna(best[f"IP_haut_{response}"])
-                            else None,
+                            prediction_low=float(interval["obs_ci_lower"]),
+                            prediction_high=float(interval["obs_ci_upper"]),
                             practical_tolerance=practical_tolerance,
                         )
                         assessments[response] = assessment

@@ -1,5 +1,25 @@
 # Historique des évolutions
 
+## V13.0.0a1 : moteur de calcul
+
+### Nouveaux plans
+
+- Factoriel fractionnaire, Plackett-Burman, criblage définitif et repliement d'un plan.
+- Facteurs difficiles à changer : les essais sont regroupés et l'analyse utilise les deux erreurs du plan.
+- Plans D-optimaux avec limites et combinaisons interdites, plans de mélange. Pas encore dans l'interface.
+
+### Analyse
+
+- Les termes impossibles à séparer sont retirés et annoncés.
+- La courbure mesurée par les points centraux a son propre terme.
+- Plans sans répétition : méthode de Lenth.
+- Choix des termes un par un ou tri automatique, transformation de la réponse, Box-Cox, covariables.
+- Nombre d'essais nécessaire, plus petit effet visible, signal/bruit et tableaux de réponse.
+- Résultats de simulation : aucune valeur p, erreur de prévision et points de vérification.
+- L'essai de confirmation est comparé à l'intervalle d'une moyenne d'autant d'essais.
+- Alerte quand le R² prédit montre que le modèle ne sait pas prévoir.
+- L'optimisation affine le meilleur réglage au lieu de s'arrêter au meilleur tirage.
+
 ## V12.2.0
 
 ### Calculs corrigés

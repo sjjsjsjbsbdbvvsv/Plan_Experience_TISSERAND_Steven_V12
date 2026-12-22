@@ -1,24 +1,67 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import re
+from dataclasses import dataclass, field, replace
 from itertools import combinations
 from typing import Any
 
 import numpy as np
 import pandas as pd
-from patsy import build_design_matrices
+from patsy import build_design_matrices, dmatrix
 from scipy import stats
-from statsmodels.formula.api import ols
-from statsmodels.stats.anova import anova_lm
+from statsmodels.regression.linear_model import OLS
+
+from .lenth import LenthResult, lenth_analysis
+
+Term = tuple[str, ...]
+
+_BLOCK = "BlockFactor"
+_CURVATURE = "PointCentral"
+CURVATURE_LABEL = "Courbure (points centraux)"
+_LINEAR_TRANSFORMS = {None, 1}
 
 
 @dataclass(slots=True)
 class AnalysisConfig:
+    """Réglages de l'analyse.
+
+    ``terms`` fixe les termes un par un : ``("A",)``, ``("A", "B")`` pour une interaction,
+    ``("A", "A")`` pour un carré. Sans ``terms``, les options ``include_*`` s'appliquent.
+    ``transform`` : ``"log"`` ou une puissance de Box-Cox (0.5, -1...).
+    ``curvature`` : ``"auto"`` isole les points centraux d'un plan à deux niveaux.
+    ``deterministic`` : résultats d'une simulation, sans erreur de mesure donc sans valeurs p.
+    ``hard_factors`` : facteurs difficiles à changer, réglés une fois par ``whole_plot_column``.
+    """
+
     include_interactions: bool = True
     include_quadratic: bool = False
     alpha: float = 0.05
-    anova_type: int = 2
     block_column: str | None = None
+    terms: list[Term] | None = None
+    covariates: list[str] = field(default_factory=list)
+    transform: str | float | None = None
+    curvature: bool | str = "auto"
+    mixture_factors: list[str] = field(default_factory=list)
+    hard_factors: list[str] = field(default_factory=list)
+    whole_plot_column: str | None = None
+    deterministic: bool = False
+
+
+@dataclass(slots=True)
+class SplitPlotErrors:
+    """Les deux erreurs d'un plan à parcelles divisées."""
+
+    whole_ms: float
+    whole_df: int
+    sub_ms: float
+    sub_df: int
+    plot_size: float
+
+    @property
+    def plot_variance(self) -> float:
+        if not np.isfinite(self.whole_ms):
+            return np.nan
+        return max(0.0, (self.whole_ms - self.sub_ms) / self.plot_size)
 
 
 @dataclass
@@ -41,6 +84,15 @@ class DOEModelResult:
     model_units: str = "physical"
     factor_metadata: dict[str, dict[str, Any]] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
+    terms: list[Term] = field(default_factory=list)
+    dropped_terms: list[str] = field(default_factory=list)
+    transform: str | float | None = None
+    lenth: LenthResult | None = None
+    split_plot: SplitPlotErrors | None = None
+    config: AnalysisConfig = field(default_factory=AnalysisConfig)
+    design_info: Any = None
+    covariance_sub: np.ndarray | None = None
+    covariance_whole: np.ndarray | None = None
 
     def _to_internal_prediction_frame(self, frame: pd.DataFrame) -> pd.DataFrame:
         missing = [factor for factor in self.factors if factor not in frame.columns]
@@ -50,64 +102,116 @@ class DOEModelResult:
         for original, internal_name in self.original_to_internal.items():
             if original in frame.columns:
                 internal[internal_name] = frame[original]
+        for covariate in self.config.covariates:
+            name = self.original_to_internal[covariate]
+            if name not in internal:
+                internal[name] = self.clean_internal[name].mean()
         return internal
 
-    def _prediction_summary(self, internal: pd.DataFrame, alpha: float) -> pd.DataFrame:
-        """Prévision du modèle, moyennée sur les blocs lorsqu'il en contient.
+    def _model_matrix(self, internal: pd.DataFrame) -> np.ndarray:
+        """Matrice du modèle pour de futurs essais : bloc moyen, hors point central."""
+        internal = internal.copy()
+        for name in (_BLOCK, _CURVATURE):
+            if name in self.clean_internal.columns:
+                internal[name] = self.clean_internal[name].iloc[0]
+        matrix = np.array(
+            build_design_matrices([self.design_info], internal, NA_action="raise")[0], dtype=float
+        )
+        for index, name in enumerate(self.design_info.column_names):
+            if _BLOCK in name or _CURVATURE in name:
+                # Codés à somme nulle, les blocs valent zéro pour un bloc moyen.
+                matrix[:, index] = 0.0
+        return matrix
 
-        Un futur réglage n'appartient à aucun des blocs de l'étude : la prévision porte
-        donc sur un bloc moyen.
-        """
-        if "BlockFactor" not in self.clean_internal.columns or "BlockFactor" in internal.columns:
-            return self.model.get_prediction(internal).summary_frame(alpha=alpha)
-        design_info = self.model.model.data.design_info
-        levels = pd.unique(self.clean_internal["BlockFactor"])
-        matrices = [
-            np.asarray(build_design_matrices([design_info], internal.assign(BlockFactor=level))[0])
-            for level in levels
-        ]
-        average = np.mean(matrices, axis=0)
-        return self.model.get_prediction(average, transform=False).summary_frame(alpha=alpha)
+    def _prediction_summary(
+        self, internal: pd.DataFrame, alpha: float, future_n: int = 1
+    ) -> pd.DataFrame:
+        exog = self._model_matrix(internal)
+        mean = exog @ np.asarray(self.model.params, dtype=float)
+        missing = np.full(len(mean), np.nan)
+        mean_variance = observation_variance = degrees = observation_degrees = missing
+        if self.split_plot is None:
+            if float(self.model.df_resid) > 0 and not self.config.deterministic:
+                scale = float(self.model.mse_resid)
+                mean_variance = np.einsum("ij,jk,ik->i", exog, self.covariance_sub, exog) * scale
+                observation_variance = mean_variance + scale / future_n
+                degrees = observation_degrees = np.full(len(mean), float(self.model.df_resid))
+        elif self.split_plot.whole_df > 0 and self.split_plot.sub_df > 0:
+            errors = self.split_plot
+            sub = np.einsum("ij,jk,ik->i", exog, self.covariance_sub, exog) * errors.sub_ms
+            whole = np.einsum("ij,jk,ik->i", exog, self.covariance_whole, exog) * errors.whole_ms
+            mean_variance = sub + whole
+            degrees = _satterthwaite(sub, errors.sub_df, whole, errors.whole_df)
+            # Un futur essai a sa propre parcelle : ses deux erreurs s'ajoutent.
+            size = errors.plot_size
+            if errors.plot_variance > 0:
+                sub = sub + errors.sub_ms * (1.0 / future_n - 1.0 / size)
+                whole = whole + errors.whole_ms / size
+            else:
+                sub = sub + errors.sub_ms / future_n
+            observation_variance = sub + whole
+            observation_degrees = _satterthwaite(sub, errors.sub_df, whole, errors.whole_df)
+        mean_error = np.sqrt(mean_variance)
+        mean_margin = stats.t.ppf(1 - alpha / 2, degrees) * mean_error
+        margin = stats.t.ppf(1 - alpha / 2, observation_degrees) * np.sqrt(observation_variance)
+        table = pd.DataFrame(
+            {
+                "mean": mean,
+                "mean_se": mean_error,
+                "mean_ci_lower": mean - mean_margin,
+                "mean_ci_upper": mean + mean_margin,
+                "obs_ci_lower": mean - margin,
+                "obs_ci_upper": mean + margin,
+            }
+        )
+        if self.transform in _LINEAR_TRANSFORMS:
+            return table
+        bounds = {
+            name: inverse_transform(table[name].to_numpy(), self.transform)
+            for name in table
+            if name != "mean_se"
+        }
+        for low, high in (("mean_ci_lower", "mean_ci_upper"), ("obs_ci_lower", "obs_ci_upper")):
+            pair = np.vstack([bounds[low], bounds[high]])
+            # Une puissance négative inverse l'ordre des bornes.
+            bounds[low], bounds[high] = pair.min(axis=0), pair.max(axis=0)
+            unknown = np.isnan(pair).any(axis=0)
+            bounds[low][unknown] = bounds[high][unknown] = np.nan
+        return pd.DataFrame({**bounds, "mean_se": np.nan})[list(table.columns)]
 
     def predict(self, frame: pd.DataFrame, alpha: float = 0.05) -> pd.DataFrame:
         """Prédit avec des facteurs exprimés dans les unités du modèle."""
-        internal = self._to_internal_prediction_frame(frame)
-        prediction = self._prediction_summary(internal, alpha)
-        output = frame.copy().reset_index(drop=True)
-        prediction = prediction.reset_index(drop=True)
-        return pd.concat([output, prediction], axis=1)
+        prediction = self._prediction_summary(self._to_internal_prediction_frame(frame), alpha)
+        return pd.concat([frame.reset_index(drop=True), prediction], axis=1)
+
+    def _coded_factors(self) -> list[tuple[str, float, float]]:
+        """Facteurs codés, avec le milieu et la demi-étendue de leur plage."""
+        coded = []
+        if self.model_units != "coded":
+            return coded
+        for factor in self.quantitative_factors:
+            metadata = self.factor_metadata.get(factor, {})
+            if not metadata or factor in self.config.mixture_factors:
+                continue
+            low, high = float(metadata["low"]), float(metadata["high"])
+            coded.append((factor, (low + high) / 2.0, (high - low) / 2.0))
+        return coded
 
     def physical_to_model(self, frame: pd.DataFrame) -> pd.DataFrame:
         """Convertit des réglages physiques vers les unités utilisées pour l'ajustement."""
         converted = frame.copy()
-        if self.model_units != "coded":
-            return converted
-        for factor in self.quantitative_factors:
-            metadata = self.factor_metadata.get(factor, {})
-            if not metadata:
-                continue
-            low = float(metadata.get("low"))
-            high = float(metadata.get("high"))
-            center = (low + high) / 2.0
-            half_range = (high - low) / 2.0
-            if abs(half_range) <= 1e-12:
-                converted[factor] = 0.0
-            else:
-                converted[factor] = (pd.to_numeric(converted[factor]) - center) / half_range
+        for factor, middle, half_range in self._coded_factors():
+            converted[factor] = (
+                0.0
+                if abs(half_range) <= 1e-12
+                else (pd.to_numeric(converted[factor]) - middle) / half_range
+            )
         return converted
 
     def model_to_physical(self, frame: pd.DataFrame) -> pd.DataFrame:
         converted = frame.copy()
-        if self.model_units != "coded":
-            return converted
-        for factor in self.quantitative_factors:
-            metadata = self.factor_metadata.get(factor, {})
-            if not metadata:
-                continue
-            low = float(metadata.get("low"))
-            high = float(metadata.get("high"))
-            center = (low + high) / 2.0
-            converted[factor] = center + pd.to_numeric(converted[factor]) * ((high - low) / 2.0)
+        for factor, middle, half_range in self._coded_factors():
+            converted[factor] = middle + pd.to_numeric(converted[factor]) * half_range
         return converted
 
     def physical_domain(self, factor: str) -> tuple[Any, Any]:
@@ -124,141 +228,183 @@ class DOEModelResult:
             return levels[0], levels[-1]
         return float(series.min()), float(series.max())
 
-    def predict_physical(self, frame: pd.DataFrame, alpha: float = 0.05) -> pd.DataFrame:
-        """Prédit à partir de réglages saisis dans les unités atelier."""
-        model_frame = self.physical_to_model(frame)
-        internal = self._to_internal_prediction_frame(model_frame)
-        prediction = self._prediction_summary(internal, alpha)
-        output = frame.copy().reset_index(drop=True)
-        return pd.concat([output, prediction.reset_index(drop=True)], axis=1)
+    def predict_physical(
+        self, frame: pd.DataFrame, alpha: float = 0.05, future_n: int = 1
+    ) -> pd.DataFrame:
+        """Prédit à partir de réglages saisis dans les unités atelier.
+
+        ``obs_ci_*`` encadre un futur essai, ou la moyenne de ``future_n`` futurs essais.
+        """
+        internal = self._to_internal_prediction_frame(self.physical_to_model(frame))
+        prediction = self._prediction_summary(internal, alpha, future_n)
+        return pd.concat([frame.reset_index(drop=True), prediction], axis=1)
 
 
-def _safe_internal_names(columns: list[str], prefix: str) -> dict[str, str]:
-    return {column: f"{prefix}{index + 1}" for index, column in enumerate(columns)}
+def _satterthwaite(first: np.ndarray, first_df: int, second: np.ndarray, second_df: int) -> np.ndarray:
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return (first + second) ** 2 / (first**2 / first_df + second**2 / second_df)
 
 
-def _build_formula(
-    response_internal: str,
-    factor_map: dict[str, str],
-    quantitative: set[str],
-    categorical: set[str],
-    config: AnalysisConfig,
-    block_internal: str | None,
-) -> str:
-    def term(original: str) -> str:
-        internal = factor_map[original]
-        return f"C({internal})" if original in categorical else internal
+def apply_transform(values: np.ndarray, transform: str | float | None) -> np.ndarray:
+    values = np.asarray(values, dtype=float)
+    if transform in _LINEAR_TRANSFORMS:
+        return values
+    if np.nanmin(values) <= 0:
+        raise ValueError("Cette transformation exige des mesures strictement positives.")
+    if transform in ("log", 0, 0.0):
+        return np.log(values)
+    return values ** float(transform)
 
-    main_terms = [term(name) for name in factor_map]
-    terms = list(main_terms)
 
+def inverse_transform(values: np.ndarray, transform: str | float | None) -> np.ndarray:
+    values = np.asarray(values, dtype=float)
+    if transform in _LINEAR_TRANSFORMS:
+        return values
+    if transform in ("log", 0, 0.0):
+        return np.exp(values)
+    # Hors du domaine de la puissance, la valeur n'existe pas dans l'unité d'origine.
+    return np.where(values > 0, np.where(values > 0, values, 1.0) ** (1.0 / float(transform)), np.nan)
+
+
+def _standard_terms(factors: list[str], quantitative: set[str], config: AnalysisConfig) -> list[Term]:
+    mixture = set(config.mixture_factors)
+    # Les proportions somment à 1 : l'effet seul d'un réglage de procédé est déjà contenu
+    # dans ses interactions avec les composants.
+    terms: list[Term] = [
+        (name,) for name in factors if not mixture or name in mixture or not config.include_interactions
+    ]
     if config.include_interactions:
-        for first, second in combinations(factor_map, 2):
-            terms.append(f"{term(first)}:{term(second)}")
-
+        terms.extend(combinations(factors, 2))
     if config.include_quadratic:
-        for name in factor_map:
-            if name in quantitative:
-                terms.append(f"I({factor_map[name]} ** 2)")
-
-    if block_internal is not None:
-        terms.append(f"C({block_internal})")
-
-    if not terms:
-        return f"{response_internal} ~ 1"
-    return f"{response_internal} ~ " + " + ".join(terms)
+        terms.extend(
+            (name, name)
+            for name in factors
+            if name in quantitative and name not in config.mixture_factors
+        )
+    return terms
 
 
-def _press_r_squared(model: Any, y: np.ndarray) -> tuple[float, float]:
-    """Calcule le R² prédit par PRESS uniquement lorsqu'il est estimable.
-
-    Un modèle saturé a des leviers égaux à 1 et reproduit artificiellement les
-    observations. Dans ce cas, afficher un R² prédit serait trompeur.
-    """
-    if float(model.df_resid) <= 0:
-        return np.nan, np.nan
-    influence = model.get_influence()
-    leverage = np.asarray(influence.hat_matrix_diag, dtype=float)
-    residuals = np.asarray(model.resid, dtype=float)
-    denominator = 1.0 - leverage
-    if np.any(np.abs(denominator) < 1e-10):
-        return np.nan, np.nan
-    press = float(np.sum((residuals / denominator) ** 2))
-    sst = float(np.sum((y - np.mean(y)) ** 2))
-    predicted_r2 = np.nan if sst <= 1e-12 else 1.0 - press / sst
-    return predicted_r2, press
+def _normalize_terms(terms: list[Term], factors: list[str], categorical: set[str]) -> list[Term]:
+    """Met chaque terme dans l'ordre des facteurs, sans doublon, du plus simple au plus élevé."""
+    normalized: list[Term] = []
+    for term in terms:
+        term = (term,) if isinstance(term, str) else tuple(term)
+        unknown = [name for name in term if name not in factors]
+        if unknown or not term:
+            raise ValueError(f"Terme inconnu dans le modèle : {' × '.join(term) or 'vide'}")
+        if any(term.count(name) > 1 for name in term if name in categorical):
+            raise ValueError("Un facteur catégoriel ne peut pas être élevé au carré.")
+        ordered = tuple(sorted(term, key=factors.index))
+        if ordered not in normalized:
+            normalized.append(ordered)
+    return sorted(normalized, key=lambda term: (len(term), len(set(term)) < len(term)))
 
 
-def _coefficient_table(model: Any, alpha: float) -> pd.DataFrame:
-    valid_tests = float(model.df_resid) > 0
-    if valid_tests:
-        confidence = model.conf_int(alpha=alpha)
-        errors = np.asarray(model.bse, dtype=float)
-        t_values = np.asarray(model.tvalues, dtype=float)
-        p_values = np.asarray(model.pvalues, dtype=float)
-        low_values = confidence.iloc[:, 0].to_numpy(dtype=float)
-        high_values = confidence.iloc[:, 1].to_numpy(dtype=float)
-    else:
-        size = len(model.params)
-        errors = np.full(size, np.nan)
-        t_values = np.full(size, np.nan)
-        p_values = np.full(size, np.nan)
-        low_values = np.full(size, np.nan)
-        high_values = np.full(size, np.nan)
+def _term_formula(term: Term, names: dict[str, str], categorical: set[str]) -> str:
+    pieces = []
+    for name in dict.fromkeys(term):
+        power = term.count(name)
+        if name in categorical:
+            pieces.append(f"C({names[name]}, Sum)")
+        elif power > 1:
+            pieces.append(f"I({names[name]} ** {power})")
+        else:
+            pieces.append(names[name])
+    return ":".join(pieces)
 
+
+def _display_name(value: str, display: dict[str, str]) -> str:
+    """Remplace les noms techniques d'une colonne par les noms des facteurs."""
+
+    def piece(text: str) -> str:
+        match = re.fullmatch(r"C\((\w+), Sum\)(?:\[S\.(.*)\])?", text)
+        if match:
+            name = display[match.group(1)]
+            return name if match.group(2) is None else f"{name}[{match.group(2)}]"
+        match = re.fullmatch(r"I\((\w+) \*\* (\d+)\)", text)
+        if match:
+            return display[match.group(1)] + {"2": "²", "3": "³"}.get(match.group(2), f"^{match.group(2)}")
+        return display.get(text, text)
+
+    return ":".join(piece(text) for text in value.split(":"))
+
+
+def _coefficient_table(
+    result: OLS, labels: list[str], errors: np.ndarray, degrees: np.ndarray, alpha: float
+) -> pd.DataFrame:
+    params = np.asarray(result.params, dtype=float)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        t_values = params / errors
+    p_values = 2 * stats.t.sf(np.abs(t_values), degrees)
+    margin = stats.t.ppf(1 - alpha / 2, degrees) * errors
+    level = int(round((1 - alpha) * 100))
     table = pd.DataFrame(
         {
-            "Terme": model.params.index,
-            "Coefficient": model.params.values,
+            "Terme": labels,
+            "Coefficient": params,
             "Erreur_type": errors,
             "t": t_values,
             "p": p_values,
-            f"IC_{int((1-alpha)*100)}_bas": low_values,
-            f"IC_{int((1-alpha)*100)}_haut": high_values,
+            f"IC_{level}_bas": params - margin,
+            f"IC_{level}_haut": params + margin,
         }
     )
-    table["Effet_2xCoef"] = np.where(
-        table["Terme"].eq("Intercept"), np.nan, 2.0 * table["Coefficient"]
+    table["Effet_2xCoef"] = np.where(table["Terme"].eq("Intercept"), np.nan, 2.0 * params)
+    residual_df = float(result.df_resid)
+    # Avec deux erreurs, on ramène chaque test à la même échelle pour pouvoir les comparer.
+    table["Effet_standardise"] = np.where(
+        degrees == residual_df,
+        t_values,
+        np.sign(params) * stats.t.isf(np.clip(p_values / 2, 1e-300, 0.5), max(residual_df, 1.0)),
     )
-    table["Effet_standardise"] = table["t"]
-    table["Significatif"] = (table["p"] <= alpha) if valid_tests else False
-    table["Tests_valides"] = valid_tests
+    valid = bool(np.isfinite(p_values).any())
+    table["Significatif"] = (table["p"] <= alpha) if valid else False
+    table["Tests_valides"] = valid
     return table
 
 
-def _anova_table(model: Any, requested_type: int) -> tuple[pd.DataFrame, list[str]]:
-    warnings: list[str] = []
-    if float(model.df_resid) <= 0:
-        warnings.append(
-            "ANOVA de significativité indisponible : le modèle ne possède aucun degré de liberté résiduel."
-        )
-        return pd.DataFrame(
-            columns=["Source", "Somme_carres", "DDL", "Carre_moyen", "F", "p"]
-        ), warnings
-    try:
-        table = anova_lm(model, typ=requested_type)
-    except Exception as exc:
-        warnings.append(
-            f"ANOVA de type {requested_type} impossible ({exc}). Une ANOVA séquentielle de type I a été utilisée."
-        )
-        try:
-            table = anova_lm(model, typ=1)
-        except Exception as fallback_exc:
-            warnings.append(f"ANOVA indisponible : {fallback_exc}")
-            return pd.DataFrame(
-                columns=["Source", "Somme_carres", "DDL", "Carre_moyen", "F", "p"]
-            ), warnings
-    table = table.reset_index().rename(
-        columns={
-            "index": "Source",
-            "sum_sq": "Somme_carres",
-            "df": "DDL",
-            "mean_sq": "Carre_moyen",
-            "F": "F",
-            "PR(>F)": "p",
-        }
+def _sum_of_squares(result: OLS, columns: list[int]) -> float:
+    """Somme des carrés ajustée d'un terme : ce que le modèle perd si on le retire."""
+    values = np.asarray(result.params, dtype=float)[columns]
+    covariance = np.asarray(result.normalized_cov_params)[np.ix_(columns, columns)]
+    return float(values @ np.linalg.solve(covariance, values))
+
+
+def _anova_row(source: str, square: float, df: int, error: float, error_df: float) -> dict[str, Any]:
+    usable = error_df > 0 and np.isfinite(error)
+    mean_square = square / df
+    f_value = mean_square / error if usable and error > 0 else (np.inf if usable else np.nan)
+    return {
+        "Source": source,
+        "Somme_carres": square,
+        "DDL": df,
+        "Carre_moyen": mean_square,
+        "F": f_value,
+        "p": float(stats.f.sf(f_value, df, error_df)) if usable else np.nan,
+    }
+
+
+def _split_plot_errors(result: OLS, plots: pd.Series) -> tuple[SplitPlotErrors, np.ndarray]:
+    exog = np.asarray(result.model.exog, dtype=float)
+    indicator = pd.get_dummies(plots).to_numpy(dtype=float)
+    basis, _ = np.linalg.qr(exog)
+    remainder = indicator - basis @ (basis.T @ indicator)
+    left, singular, _ = np.linalg.svd(remainder, full_matrices=False)
+    left = left[:, singular > 1e-8]
+    residuals = np.asarray(result.resid, dtype=float)
+    whole_df = left.shape[1]
+    whole_ss = float(np.sum((left.T @ residuals) ** 2))
+    sub_df = int(round(float(result.df_resid))) - whole_df
+    sub_ss = max(0.0, float(residuals @ residuals) - whole_ss)
+    size = float(np.sum((left.T @ indicator) ** 2) / whole_df) if whole_df else np.nan
+    errors = SplitPlotErrors(
+        whole_ms=whole_ss / whole_df if whole_df else np.nan,
+        whole_df=whole_df,
+        sub_ms=sub_ss / sub_df if sub_df > 0 else np.nan,
+        sub_df=sub_df,
+        plot_size=size,
     )
-    return table, warnings
+    return errors, indicator
 
 
 def _lack_of_fit_table(
@@ -304,9 +450,11 @@ def _lack_of_fit_table(
                 "p": np.nan,
             }
         )
-        if lack_of_fit_df > 0:
+        # Des répétitions strictement identiques ne mesurent aucune erreur : pas de test possible.
+        total = float(np.sum((data[response_internal] - data[response_internal].mean()) ** 2))
+        if lack_of_fit_df > 0 and pure_error_ss > 1e-12 * total:
             lof_ms = lack_of_fit_ss / lack_of_fit_df
-            f_value = lof_ms / pure_ms if pure_ms > 0 else np.inf
+            f_value = lof_ms / pure_ms
             p_value = float(stats.f.sf(f_value, lack_of_fit_df, pure_error_df))
             rows.append(
                 {
@@ -319,6 +467,18 @@ def _lack_of_fit_table(
                 }
             )
     return pd.DataFrame(rows)
+
+
+def _center_points(data: pd.DataFrame, quantitative: list[str]) -> np.ndarray | None:
+    """Repère les points centraux d'un plan codé à deux niveaux, ou ``None`` pour un autre plan."""
+    if not quantitative:
+        return None
+    matrix = data[quantitative].to_numpy(dtype=float)
+    center = np.all(np.isclose(matrix, 0.0, atol=1e-9), axis=1)
+    corner = np.all(np.isclose(np.abs(matrix), 1.0, atol=1e-9), axis=1)
+    if not center.any() or not np.all(center | corner):
+        return None
+    return center
 
 
 def _curvature_test(
@@ -371,121 +531,302 @@ def fit_doe_model(
     factor_metadata: dict[str, dict[str, Any]] | None = None,
 ) -> DOEModelResult:
     config = config or AnalysisConfig()
-    categorical_factors = categorical_factors or []
     factor_metadata = factor_metadata or {}
     if model_units not in {"physical", "coded"}:
         raise ValueError("model_units doit valoir 'physical' ou 'coded'.")
-    categorical_set = set(categorical_factors)
-    quantitative_set = set(factors) - categorical_set
+    categorical = set(categorical_factors or [])
+    quantitative = set(factors) - categorical
+    if config.mixture_factors and categorical:
+        raise ValueError("Un plan de mélange accepte uniquement des facteurs quantitatifs.")
 
-    required = [response, *factors]
-    if config.block_column:
-        required.append(config.block_column)
+    extra = [
+        name for name in (config.block_column, config.whole_plot_column, *config.covariates) if name
+    ]
+    required = [response, *factors, *extra]
     missing = [column for column in required if column not in data.columns]
     if missing:
         raise ValueError(f"Colonnes manquantes : {', '.join(missing)}")
 
     clean_original = data[required].copy()
-    clean_original[response] = pd.to_numeric(clean_original[response], errors="coerce")
-    for factor in quantitative_set:
-        clean_original[factor] = pd.to_numeric(clean_original[factor], errors="coerce")
-    clean_original = clean_original.dropna(subset=[response, *factors]).reset_index(drop=True)
+    for name in (response, *quantitative, *config.covariates):
+        clean_original[name] = pd.to_numeric(clean_original[name], errors="coerce")
+    clean_original = clean_original.dropna().reset_index(drop=True)
     if len(clean_original) < 4:
         raise ValueError("Au moins quatre observations complètes sont nécessaires.")
 
-    factor_map = _safe_internal_names(factors, "X")
-    response_internal = "Y"
-    original_to_internal = dict(factor_map)
-    original_to_internal[response] = response_internal
-    block_internal = None
+    names = {factor: f"X{index + 1}" for index, factor in enumerate(factors)}
+    mapping = {**names, response: "Y"}
+    mapping.update({name: f"Cov{index + 1}" for index, name in enumerate(config.covariates)})
     if config.block_column:
-        block_internal = "BlockFactor"
-        original_to_internal[config.block_column] = block_internal
+        mapping[config.block_column] = _BLOCK
+    if config.whole_plot_column:
+        mapping[config.whole_plot_column] = "WholePlot"
+    internal = clean_original.rename(columns=mapping)
+    display = {value: key for key, value in mapping.items()}
+    display[_CURVATURE] = CURVATURE_LABEL
+    internal["Y"] = apply_transform(internal["Y"].to_numpy(), config.transform)
 
-    clean_internal = clean_original.rename(columns=original_to_internal)
-    internal_to_original = {value: key for key, value in original_to_internal.items()}
-    formula = _build_formula(
-        response_internal,
-        factor_map,
-        quantitative_set,
-        categorical_set,
-        config,
-        block_internal,
+    terms = _normalize_terms(
+        config.terms if config.terms is not None else _standard_terms(factors, quantitative, config),
+        factors,
+        categorical,
+    )
+    # Les termes sont examinés dans cet ordre : un terme confondu avec un précédent est retiré.
+    pieces: list[tuple[str, Term | None]] = [(mapping[name], None) for name in config.covariates]
+    if config.block_column and internal[_BLOCK].nunique() > 1:
+        pieces.append((f"C({_BLOCK}, Sum)", None))
+    used = {name for term in terms for name in term}
+    pieces += [
+        (_term_formula(term, names, categorical), term)
+        for term in terms
+        # Un facteur resté sur un seul niveau dans les essais réalisés n'est pas estimable.
+        if all(internal[names[name]].nunique() > 1 for name in term)
+    ]
+    dropped = [
+        _display_name(_term_formula(term, names, categorical), display)
+        for term in terms
+        if any(internal[names[name]].nunique() < 2 for name in term)
+    ]
+    quantitative_internal = [names[name] for name in factors if name in quantitative]
+    has_square = any(len(set(term)) < len(term) for term in terms)
+    center = _center_points(internal, quantitative_internal) if model_units == "coded" else None
+    use_curvature = config.curvature is True or (
+        config.curvature == "auto" and not has_square and not config.mixture_factors
+    )
+    if use_curvature and center is not None and (used & quantitative):
+        internal[_CURVATURE] = center.astype(float)
+        pieces.append((_CURVATURE, None))
+
+    intercept = "0" if config.mixture_factors else "1"
+    full = dmatrix(" + ".join([intercept, *(text for text, _ in pieces)]), internal)
+    matrix = np.asarray(full, dtype=float)
+    slices = full.design_info.term_name_slices
+    kept = np.empty((len(internal), 0)) if config.mixture_factors else np.ones((len(internal), 1))
+    retained: list[tuple[str, Term | None]] = []
+    for text, term in pieces:
+        columns = matrix[:, slices[text]]
+        candidate = np.column_stack([kept, columns])
+        if np.linalg.matrix_rank(candidate, tol=1e-8 * np.sqrt(candidate.shape[0])) == candidate.shape[1]:
+            kept = candidate
+            retained.append((text, term))
+        else:
+            dropped.append(_display_name(text, display))
+    rhs = " + ".join([intercept, *(text for text, _ in retained)])
+    design = dmatrix(rhs, internal)
+    design_info = design.design_info
+    model = OLS(
+        internal["Y"].to_numpy(dtype=float),
+        pd.DataFrame(np.asarray(design), columns=design_info.column_names),
+    ).fit()
+    params = np.asarray(model.params, dtype=float)
+    exog = np.asarray(model.model.exog, dtype=float)
+    unscaled = np.asarray(model.normalized_cov_params, dtype=float)
+    residual_df = float(model.df_resid)
+    labels = [_display_name(name, display) for name in design_info.column_names]
+
+    warnings: list[str] = []
+    if dropped:
+        warnings.append(
+            "Termes retirés car ils ne peuvent pas être séparés des autres avec ces essais : "
+            + ", ".join(dict.fromkeys(dropped)) + "."
+        )
+
+    split_plot = covariance_whole = None
+    covariance_sub = unscaled
+    if residual_df > 0:
+        coefficient_variance = np.diag(unscaled) * float(model.mse_resid)
+        degrees = np.full(len(params), residual_df)
+    else:
+        coefficient_variance = np.full(len(params), np.nan)
+        degrees = np.full(len(params), np.nan)
+    hard = set(config.hard_factors)
+    whole_columns: set[int] = set()
+    if config.whole_plot_column and hard:
+        split_plot, indicator = _split_plot_errors(model, internal["WholePlot"])
+        for text, term in retained:
+            if (term is not None and set(term) <= hard) or _BLOCK in text:
+                position = design_info.term_name_slices[text]
+                whole_columns.update(range(position.start, position.stop))
+        if not config.mixture_factors:
+            whole_columns.add(0)
+        if split_plot.whole_df > 0 and split_plot.sub_df > 0:
+            half = unscaled @ exog.T @ indicator
+            shared = half @ half.T / split_plot.plot_size
+            if split_plot.plot_variance > 0:
+                covariance_sub, covariance_whole = unscaled - shared, shared
+            else:
+                covariance_whole = np.zeros_like(shared)
+        else:
+            covariance_whole = np.zeros_like(unscaled)
+            warnings.append(
+                "Aucune conclusion fiable sur les facteurs difficiles à changer : chacun de leurs "
+                "réglages doit être refait au moins deux fois, après un vrai changement de réglage."
+            )
+        is_whole = np.array([index in whole_columns for index in range(len(params))])
+        coefficient_variance = np.diag(unscaled) * np.where(
+            is_whole, split_plot.whole_ms, split_plot.sub_ms
+        )
+        degrees = np.where(is_whole, split_plot.whole_df, split_plot.sub_df).astype(float)
+        degrees[degrees <= 0] = np.nan
+
+    coefficients = _coefficient_table(
+        model, labels, np.sqrt(coefficient_variance), degrees, config.alpha
     )
 
-    model = ols(formula, data=clean_internal).fit()
-    warnings: list[str] = []
-    if model.df_resid <= 0:
-        warnings.append(
-            "Le modèle est saturé ou sur-paramétré : aucun degré de liberté résiduel. "
-            "Les coefficients peuvent être calculés, mais les valeurs p, intervalles, diagnostics et R² prédit sont masqués. "
-            "Ajoutez des répétitions ou réduisez le nombre de termes."
+    rows = []
+    linear = [
+        design_info.term_name_slices[text].start
+        for text, term in retained
+        if term is not None and len(term) == 1 and term[0] in config.mixture_factors
+    ]
+    if linear:
+        # Une proportion ne peut pas varier seule : comparer son coefficient à zéro n'a pas de
+        # sens. On teste si les composants donnent tous la même réponse.
+        coefficients.loc[linear, ["t", "p", "Effet_2xCoef", "Effet_standardise"]] = np.nan
+        coefficients.loc[linear, "Significatif"] = False
+    if len(linear) > 1:
+        contrast = np.eye(len(linear))[1:] - np.eye(len(linear))[:1]
+        difference = contrast @ params[linear]
+        square = float(
+            difference
+            @ np.linalg.solve(contrast @ unscaled[np.ix_(linear, linear)] @ contrast.T, difference)
         )
-    design_matrix = np.asarray(model.model.exog, dtype=float)
-    rank = int(np.linalg.matrix_rank(design_matrix))
-    if rank < design_matrix.shape[1]:
-        warnings.append(
-            "La matrice du modèle est de rang réduit : certains termes sont aliasés ou non estimables."
+        rows.append(_anova_row("Composants (linéaire)", square, len(linear) - 1, model.mse_resid, residual_df))
+    for text, _ in retained:
+        if design_info.term_name_slices[text].start in linear:
+            continue
+        position = design_info.term_name_slices[text]
+        columns = list(range(position.start, position.stop))
+        square = _sum_of_squares(model, columns)
+        error, error_df = float(model.mse_resid) if residual_df > 0 else np.nan, residual_df
+        if split_plot is not None:
+            whole = columns[0] in whole_columns
+            error = split_plot.whole_ms if whole else split_plot.sub_ms
+            error_df = split_plot.whole_df if whole else split_plot.sub_df
+        rows.append(_anova_row(_display_name(text, display), square, len(columns), error, error_df))
+    y = internal["Y"].to_numpy(dtype=float)
+    total = float(np.sum((y - y.mean()) ** 2))
+    if split_plot is not None:
+        error_rows = [
+            ("Erreur entre réglages difficiles", split_plot.whole_ms, split_plot.whole_df),
+            ("Erreur entre essais", split_plot.sub_ms, split_plot.sub_df),
+        ]
+    else:
+        error_rows = [("Erreur résiduelle", float(model.mse_resid) if residual_df > 0 else np.nan, residual_df)]
+    for label, mean_square, error_df in error_rows:
+        rows.append(
+            {
+                "Source": label,
+                "Somme_carres": mean_square * error_df,
+                "DDL": error_df,
+                "Carre_moyen": mean_square,
+                "F": np.nan,
+                "p": np.nan,
+            }
         )
+    anova = pd.DataFrame(rows, columns=["Source", "Somme_carres", "DDL", "Carre_moyen", "F", "p"])
+    lenth = None
+    if residual_df <= 0:
+        warnings.append(
+            "Le modèle est saturé : aucun essai ne reste pour mesurer l'erreur. Les valeurs p, "
+            "intervalles, diagnostics et R² prédit sont masqués. Ajoutez des répétitions ou "
+            "réduisez le nombre de termes."
+        )
+        anova = anova.iloc[0:0]
+        lenth = _lenth_from_model(exog, params, labels, config)
+        if lenth is not None:
+            warnings.append(
+                "Sans répétition, les effets importants sont repérés par la méthode de Lenth. "
+                "Traitez-les comme des pistes à confirmer."
+            )
 
-    anova, anova_warnings = _anova_table(model, config.anova_type)
-    warnings.extend(anova_warnings)
-    coefficients = _coefficient_table(model, config.alpha)
-
-    # Remplace les identifiants techniques X1, X2... par les noms métier dans les tableaux.
-    display_map = {factor_map[name]: name for name in factors}
-    if block_internal is not None and config.block_column:
-        display_map[block_internal] = config.block_column
-
-    def display_term(value: Any) -> Any:
-        if not isinstance(value, str):
-            return value
-        output = value
-        for internal_name, original_name in sorted(display_map.items(), key=lambda item: -len(item[0])):
-            output = output.replace(internal_name, original_name)
-        return output
-
-    coefficients["Terme"] = coefficients["Terme"].map(display_term)
-    if "Source" in anova.columns:
-        anova["Source"] = anova["Source"].map(display_term)
-
-    predicted_r2, press = _press_r_squared(model, clean_internal[response_internal].to_numpy())
-    rmse = float(np.sqrt(model.mse_resid)) if model.df_resid > 0 else np.nan
+    leverage = np.einsum("ij,jk,ik->i", exog, unscaled, exog)
+    residuals = np.asarray(model.resid, dtype=float)
+    press = predicted_r2 = np.nan
+    if residual_df > 0 and np.all(1.0 - leverage > 1e-10):
+        press = float(np.sum((residuals / (1.0 - leverage)) ** 2))
+        predicted_r2 = 1.0 - press / total if total > 1e-12 else np.nan
+    r_squared = 1.0 - float(residuals @ residuals) / total if total > 1e-12 else np.nan
+    mean_square_error = split_plot.sub_ms if split_plot is not None else (
+        float(model.mse_resid) if residual_df > 0 else np.nan
+    )
     fit_statistics = {
         "N": float(model.nobs),
-        "R2": float(model.rsquared),
-        "R2_ajuste": float(model.rsquared_adj) if model.df_resid > 0 else np.nan,
-        "R2_predit": float(predicted_r2),
-        "PRESS": float(press),
-        "RMSE": rmse,
+        "R2": r_squared,
+        "R2_ajuste": 1.0 - float(model.mse_resid) / (total / (len(y) - 1))
+        if residual_df > 0 and total > 1e-12
+        else np.nan,
+        "R2_predit": predicted_r2,
+        "PRESS": press,
+        "RMSE": float(np.sqrt(mean_square_error)),
+        "Erreur_prevision": float(np.sqrt(press / len(y))),
         "AIC": float(model.aic),
         "BIC": float(model.bic),
-        "DDL_residuels": float(model.df_resid),
-        "Rang_X": float(rank),
-        "Colonnes_X": float(design_matrix.shape[1]),
-        "Condition_number": float(np.linalg.cond(design_matrix)),
-        "Tests_valides": float(model.df_resid > 0),
-        "Modele_sature": float(model.df_resid <= 0),
+        "DDL_residuels": residual_df,
+        "Rang_X": float(exog.shape[1]),
+        "Colonnes_X": float(exog.shape[1]),
+        "Condition_number": float(np.linalg.cond(exog)),
+        "Tests_valides": float(residual_df > 0),
+        "Modele_sature": float(residual_df <= 0),
     }
 
-    factor_internal = [factor_map[name] for name in factors]
-    quantitative_internal = [factor_map[name] for name in factors if name in quantitative_set]
     # Deux essais identiques placés dans des blocs différents ne sont pas de l'erreur pure.
-    replicate_columns = factor_internal + ([block_internal] if block_internal else [])
-    lack_of_fit = _lack_of_fit_table(model, clean_internal, replicate_columns, response_internal)
-    curvature = _curvature_test(clean_internal, quantitative_internal, response_internal)
+    replicate_columns = [
+        name
+        for name in (*names.values(), *(mapping[name] for name in extra))
+        if name in internal.columns
+    ]
+    lack_of_fit = _lack_of_fit_table(model, internal, replicate_columns, "Y")
+    curvature = _curvature_test(internal, quantitative_internal, "Y")
+    if CURVATURE_LABEL in labels:
+        line = coefficients[coefficients["Terme"] == CURVATURE_LABEL].iloc[0]
+        curvature = {
+            **curvature,
+            "available": bool(np.isfinite(line["p"])),
+            "n_center": int(center.sum()),
+            "n_corner": int((~center).sum()),
+            "mean_center": float(y[center].mean()),
+            "mean_corner": float(y[~center].mean()),
+            "difference": float(line["Coefficient"]),
+            "t": float(line["t"]),
+            "p": float(line["p"]),
+        }
+
+    if config.deterministic:
+        _hide_tests(coefficients, anova, lack_of_fit)
+        curvature = {**curvature, "available": False, "t": np.nan, "p": np.nan}
+        fit_statistics["Tests_valides"] = 0.0
+        lenth = None
+        warnings = [text for text in warnings if "Lenth" not in text]
+        warnings.append(
+            "Résultats de simulation : un calcul relancé donne la même valeur, donc les valeurs p et "
+            "les intervalles n'ont pas de sens ici. Jugez le modèle sur son erreur de prévision, avec "
+            "des points de vérification calculés en dehors du plan."
+        )
+        for factor in factors:
+            columns = [
+                index
+                for text, term in retained
+                if term is not None and factor in term
+                for index in range(*design_info.term_name_slices[text].indices(len(params)))
+            ]
+            if columns and np.all(np.abs(params[columns]) <= 1e-9 * float(np.ptp(y))):
+                warnings.append(
+                    f"« {factor} » n'a aucun effet sur le résultat. Vérifiez que ce réglage est bien "
+                    "transmis au calcul."
+                )
 
     return DOEModelResult(
         model=model,
-        formula=formula,
+        formula=f"{response} ~ " + " + ".join(_display_name(text, display) for text, _ in retained),
         response=response,
         factors=factors,
-        quantitative_factors=[name for name in factors if name in quantitative_set],
-        categorical_factors=[name for name in factors if name in categorical_set],
-        original_to_internal=original_to_internal,
-        internal_to_original=internal_to_original,
+        quantitative_factors=[name for name in factors if name in quantitative],
+        categorical_factors=[name for name in factors if name in categorical],
+        original_to_internal=mapping,
+        internal_to_original={value: key for key, value in mapping.items()},
         clean_original=clean_original,
-        clean_internal=clean_internal,
+        clean_internal=internal,
         anova=anova,
         coefficients=coefficients,
         fit_statistics=fit_statistics,
@@ -494,4 +835,165 @@ def fit_doe_model(
         model_units=model_units,
         factor_metadata=factor_metadata,
         warnings=warnings,
+        terms=[term for _, term in retained if term is not None],
+        dropped_terms=list(dict.fromkeys(dropped)),
+        transform=config.transform,
+        lenth=lenth,
+        split_plot=split_plot,
+        config=config,
+        design_info=design_info,
+        covariance_sub=covariance_sub,
+        covariance_whole=covariance_whole,
     )
+
+
+def _hide_tests(coefficients: pd.DataFrame, anova: pd.DataFrame, lack_of_fit: pd.DataFrame) -> None:
+    """Efface les tests statistiques, sans objet quand il n'y a pas d'erreur de mesure."""
+    intervals = [name for name in coefficients if name.startswith("IC_")]
+    coefficients[["Erreur_type", "t", "p", "Effet_standardise", *intervals]] = np.nan
+    coefficients[["Significatif", "Tests_valides"]] = False
+    for table in (anova, lack_of_fit):
+        table[["F", "p"]] = np.nan
+
+
+def _lenth_from_model(
+    exog: np.ndarray, params: np.ndarray, labels: list[str], config: AnalysisConfig
+) -> LenthResult | None:
+    """Méthode de Lenth, valable si les effets sont indépendants et de même précision."""
+    columns = [
+        index
+        for index, label in enumerate(labels)
+        if label not in ("Intercept", CURVATURE_LABEL) and not label.startswith(f"{config.block_column}[")
+    ]
+    selected = exog[:, columns]
+    gram = selected.T @ selected
+    if len(columns) < 5 or not np.allclose(gram, gram[0, 0] * np.eye(len(columns)), atol=1e-8):
+        return None
+    effects = {labels[index]: 2.0 * params[index] for index in columns}
+    return lenth_analysis(effects, alpha=config.alpha)
+
+
+def _is_removable(term: Term, terms: list[Term]) -> bool:
+    """Un terme reste tant qu'un terme plus élevé le contient."""
+    return not any(
+        other != term and all(other.count(name) >= term.count(name) for name in term)
+        for other in terms
+    )
+
+
+def select_terms(
+    data: pd.DataFrame,
+    *,
+    response: str,
+    factors: list[str],
+    config: AnalysisConfig | None = None,
+    alpha_to_remove: float = 0.10,
+    **options: Any,
+) -> DOEModelResult:
+    """Retire un à un les termes les moins utiles en respectant la hiérarchie."""
+    config = config or AnalysisConfig()
+    result = fit_doe_model(data, response=response, factors=factors, config=config, **options)
+    considered = len(result.terms)
+    if result.lenth is not None:
+        chosen = [
+            term
+            for term in result.terms
+            if result.lenth.is_significant(":".join(_plain_term(term)))
+        ]
+        kept = [
+            term
+            for term in result.terms
+            if any(all(other.count(name) >= term.count(name) for name in term) for other in chosen)
+        ]
+        if not kept:
+            return result
+        result = fit_doe_model(
+            data, response=response, factors=factors, config=replace(config, terms=kept), **options
+        )
+    while result.fit_statistics["DDL_residuels"] > 0 and len(result.terms) > 1:
+        p_values = _term_p_values(result)
+        removable = [
+            term
+            for term in result.terms
+            if _is_removable(term, result.terms) and p_values[term] > alpha_to_remove
+        ]
+        if not removable:
+            break
+        weakest = max(removable, key=p_values.__getitem__)
+        remaining = [term for term in result.terms if term != weakest]
+        result = fit_doe_model(
+            data, response=response, factors=factors, config=replace(config, terms=remaining), **options
+        )
+    if len(result.terms) < considered:
+        result.warnings.append(
+            f"{considered - len(result.terms)} terme(s) sur {considered} ont été retirés "
+            "automatiquement. Même sur des mesures sans aucun effet, ce tri en garde souvent un : "
+            "confirmez les effets retenus par de nouveaux essais."
+        )
+    return result
+
+
+def _plain_term(term: Term) -> list[str]:
+    return [
+        name + {1: "", 2: "²", 3: "³"}.get(term.count(name), f"^{term.count(name)}")
+        for name in dict.fromkeys(term)
+    ]
+
+
+def _term_p_values(result: DOEModelResult) -> dict[Term, float]:
+    table = result.anova.set_index("Source")["p"]
+    # Les composants d'un mélange n'ont pas de test individuel et restent toujours dans le modèle.
+    return {term: float(table.get(":".join(_plain_term(term)), 0.0)) for term in result.terms}
+
+
+@dataclass(slots=True)
+class BoxCoxResult:
+    best: float
+    low: float
+    high: float
+    recommended: str | float | None
+
+
+def box_cox(result: DOEModelResult, confidence: float = 0.95) -> BoxCoxResult:
+    """Puissance de la réponse qui rend le modèle le plus simple, avec son intervalle."""
+    y = result.clean_original[result.response].to_numpy(dtype=float)
+    if np.min(y) <= 0:
+        raise ValueError("La méthode de Box-Cox exige des mesures strictement positives.")
+    if float(result.model.df_resid) <= 0:
+        raise ValueError("La méthode de Box-Cox exige un modèle non saturé.")
+    basis, _ = np.linalg.qr(np.asarray(result.model.model.exog, dtype=float))
+    geometric = float(np.exp(np.mean(np.log(y))))
+    powers = np.round(np.arange(-300, 301) / 100, 2)
+
+    logs = np.log(y / geometric)
+    scaled = np.array(
+        [logs if power == 0 else (np.exp(power * logs) - 1.0) / power for power in powers]
+    )
+    residuals = scaled - (scaled @ basis) @ basis.T
+    errors = np.sum(residuals**2, axis=1)
+    if errors.min() <= 1e-20:
+        raise ValueError("Le modèle passe déjà exactement par toutes les mesures.")
+    likelihood = -0.5 * len(y) * np.log(errors)
+    inside = powers[likelihood >= likelihood.max() - stats.chi2.ppf(confidence, 1) / 2]
+    best, low, high = float(powers[likelihood.argmax()]), float(inside.min()), float(inside.max())
+    recommended: str | float | None = None
+    if not low <= 1 <= high:
+        usual = [value for value in (0.0, 0.5, -0.5, -1.0, 2.0, -2.0) if low <= value <= high]
+        value = min(usual, key=lambda candidate: abs(candidate - best)) if usual else best
+        recommended = "log" if value == 0 else value
+    return BoxCoxResult(best, low, high, recommended)
+
+
+def verification_errors(result: DOEModelResult, data: pd.DataFrame) -> pd.DataFrame:
+    """Écart entre le modèle et des essais ou calculs qui n'ont pas servi à l'ajuster."""
+    table = result.predict_physical(data[result.factors].reset_index(drop=True))[
+        [*result.factors, "mean"]
+    ].rename(columns={"mean": "Prevision"})
+    observed = pd.to_numeric(data[result.response]).to_numpy(dtype=float)
+    table["Mesure"] = observed
+    table["Ecart"] = table["Prevision"] - observed
+    with np.errstate(divide="ignore", invalid="ignore"):
+        table["Ecart_pourcent"] = np.where(
+            observed != 0, 100 * table["Ecart"].abs() / np.abs(observed), np.nan
+        )
+    return table

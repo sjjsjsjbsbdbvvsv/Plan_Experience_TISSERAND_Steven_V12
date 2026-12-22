@@ -38,15 +38,16 @@ def compute_diagnostics(result: DOEModelResult, alpha: float = 0.05) -> Diagnost
     residuals = np.asarray(model.resid, dtype=float)
     fitted = np.asarray(model.fittedvalues, dtype=float)
     n = len(residuals)
-    p = int(model.df_model) + 1
     messages: list[str] = []
     rows: list[dict[str, Any]] = []
 
     exog = np.asarray(model.model.exog, dtype=float)
-    names = list(model.model.exog_names)
+    p = exog.shape[1]
+    names = result.coefficients["Terme"].tolist()
     vif_rows = []
     for index, name in enumerate(names):
-        if name == "Intercept":
+        # Sans constante, le FIV d'un plan de mélange n'a pas la signification habituelle.
+        if name == "Intercept" or result.config.mixture_factors:
             continue
         try:
             vif_value = float(variance_inflation_factor(exog, index))
@@ -151,19 +152,22 @@ def compute_diagnostics(result: DOEModelResult, alpha: float = 0.05) -> Diagnost
                 "Les résidus pourraient dépendre de l'ordre d'essai. Vérifiez la randomisation, la dérive thermique, le lot matière et la stabilisation."
             )
 
-    studentized_limit = 2.0
-    leverage_limit = 2.0 * p / max(n, 1)
+    # Mêmes repères que Minitab : ils signalent peu de points dans un petit plan.
+    residual_limit = 2.0
+    leverage_limit = min(3.0 * p / n, 0.99)
     cooks_limit = 4.0 / max(n, 1)
     dffits_limit = 2.0 * np.sqrt(p / max(n, 1))
 
     try:
         influence = model.get_influence()
+        standardized = np.asarray(influence.resid_studentized_internal, dtype=float)
         studentized = np.asarray(influence.resid_studentized_external, dtype=float)
         leverage = np.asarray(influence.hat_matrix_diag, dtype=float)
         cooks = np.asarray(influence.cooks_distance[0], dtype=float)
         dffits = np.asarray(influence.dffits[0], dtype=float)
     except Exception as exc:
         messages.append(f"Les diagnostics d'influence n'ont pas pu être calculés : {exc}")
+        standardized = np.full(n, np.nan)
         studentized = np.full(n, np.nan)
         leverage = np.full(n, np.nan)
         cooks = np.full(n, np.nan)
@@ -175,19 +179,20 @@ def compute_diagnostics(result: DOEModelResult, alpha: float = 0.05) -> Diagnost
             "Valeur_observee": np.asarray(model.model.endog, dtype=float),
             "Valeur_ajustee": fitted,
             "Residu": residuals,
+            "Residu_standardise": standardized,
             "Residu_studentise": studentized,
             "Levier": leverage,
             "Cook_D": cooks,
             "DFFITS": dffits,
         }
     )
-    influence_table["Alerte_residu"] = np.abs(studentized) > studentized_limit
+    influence_table["Alerte_residu"] = np.abs(standardized) > residual_limit
     influence_table["Alerte_levier"] = leverage > leverage_limit
     influence_table["Alerte_Cook"] = cooks > cooks_limit
     influence_table["Alerte_DFFITS"] = np.abs(dffits) > dffits_limit
     influence_table["Alerte_globale"] = influence_table[
-        ["Alerte_residu", "Alerte_levier", "Alerte_Cook", "Alerte_DFFITS"]
-    ].fillna(False).any(axis=1)
+        ["Alerte_residu", "Alerte_levier"]
+    ].any(axis=1)
 
     count_flagged = int(influence_table["Alerte_globale"].sum())
     if count_flagged:
@@ -198,6 +203,19 @@ def compute_diagnostics(result: DOEModelResult, alpha: float = 0.05) -> Diagnost
     if result.fit_statistics.get("Condition_number", 0) > 1000:
         messages.append(
             "Le nombre de condition de la matrice est élevé. Centrez/codifiez les facteurs et vérifiez les termes redondants."
+        )
+
+    predicted = result.fit_statistics["R2_predit"]
+    prediction_bad = bool(np.isfinite(predicted) and predicted < 0)
+    if prediction_bad:
+        messages.append(
+            "Le R² prédit est négatif : ce modèle prévoit moins bien de nouveaux essais que la simple moyenne. "
+            "N'utilisez pas ses prévisions pour choisir un réglage."
+        )
+    elif np.isfinite(predicted) and result.fit_statistics["R2_ajuste"] - predicted > 0.2:
+        messages.append(
+            "Le R² prédit est nettement plus faible que le R² ajusté : le modèle contient peut-être trop de termes. "
+            "Confirmez ses prévisions par de nouveaux essais."
         )
 
     lack_of_fit = result.lack_of_fit
@@ -219,9 +237,9 @@ def compute_diagnostics(result: DOEModelResult, alpha: float = 0.05) -> Diagnost
             "Une courbure est détectée entre les sommets et le centre. Utilisez un modèle quadratique et un plan de surface de réponse."
         )
 
-    if lack_of_fit_bad or curvature_bad:
+    if lack_of_fit_bad or curvature_bad or prediction_bad:
         status = "Modèle à améliorer"
-    elif count_flagged or any("semble" in message or "pourraient" in message for message in messages):
+    elif count_flagged or any("semble" in message or "pourraient" in message or "peut-être" in message for message in messages):
         status = "Précautions nécessaires"
     else:
         status = "Modèle acceptable"
@@ -232,7 +250,7 @@ def compute_diagnostics(result: DOEModelResult, alpha: float = 0.05) -> Diagnost
         vif=vif,
         messages=list(dict.fromkeys(messages)),
         thresholds={
-            "residu_studentise": studentized_limit,
+            "residu_standardise": residual_limit,
             "levier": leverage_limit,
             "Cook_D": cooks_limit,
             "DFFITS": dffits_limit,

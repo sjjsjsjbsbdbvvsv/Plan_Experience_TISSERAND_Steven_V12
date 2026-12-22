@@ -19,7 +19,7 @@ class DesignValidation:
 
 
 def _factor_only(df: pd.DataFrame) -> pd.DataFrame:
-    excluded = {"StdOrder", "RunOrder", "Block", "Replicate", "CenterPoint"}
+    excluded = {"StdOrder", "RunOrder", "Block", "WholePlot", "Replicate", "CenterPoint"}
     return df[[column for column in df.columns if column not in excluded]].copy()
 
 

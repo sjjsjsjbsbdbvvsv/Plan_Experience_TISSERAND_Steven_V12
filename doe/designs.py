@@ -443,7 +443,7 @@ def replicate_design(result: DesignResult, replicates: int, seed: int = 2026) ->
     factor_columns = [
         column
         for column in result.design.columns
-        if column not in {"StdOrder", "RunOrder", "Block"}
+        if column not in {"StdOrder", "RunOrder", "Block", "WholePlot"}
     ]
     if not result.metadata.get("randomized", True):
         result = DesignResult(

@@ -186,10 +186,53 @@ def residuals_four_in_one(
     return figure
 
 
+def _raw_pareto(effects: pd.DataFrame, margin: float | None) -> go.Figure:
+    """Pareto des effets bruts, avec la marge d'erreur de Lenth si elle existe."""
+    table = effects.iloc[::-1]
+    figure = go.Figure(
+        go.Bar(
+            x=table["Effet"].abs(),
+            y=table["Terme"],
+            orientation="h",
+            marker={"color": BLUE},
+            text=table["Effet"].abs().map(lambda value: f"{value:.3g}"),
+            textposition="outside",
+            cliponaxis=False,
+            hovertemplate="Terme=%{y}<br>Effet=%{x:.4g}<extra></extra>",
+        )
+    )
+    if margin is not None:
+        figure.add_vline(x=margin, line_dash="dash", line_color=RED, line_width=2)
+        figure.add_annotation(
+            x=margin,
+            y=1.08,
+            xref="x",
+            yref="paper",
+            text="Seuil de Lenth",
+            showarrow=False,
+            font={"color": RED, "size": 14},
+        )
+    figure.update_layout(
+        **_base_layout("Diagramme de Pareto des effets", height=max(450, 38 * len(table) + 190)),
+        xaxis_title="Effet absolu",
+        yaxis_title="Effets",
+        showlegend=False,
+    )
+    _style_axes(figure)
+    figure.update_yaxes(automargin=True)
+    return figure
+
+
 def pareto_standardized_effects(result: DOEModelResult, alpha: float = 0.05) -> go.Figure:
     table = result.coefficients.copy()
     table = table[table["Terme"] != "Intercept"]
-    table["Abs_t"] = table["t"].abs()
+    if result.lenth is not None:
+        return _raw_pareto(result.lenth.effects, result.lenth.margin)
+    if result.config.deterministic:
+        effects = table.rename(columns={"Effet_2xCoef": "Effet"})
+        return _raw_pareto(effects.sort_values("Effet", key=abs, ascending=False), None)
+    # Avec un facteur difficile à changer, chaque effet est ramené à un même seuil.
+    table["Abs_t"] = table["Effet_standardise"].abs()
     table = table[np.isfinite(table["Abs_t"])].sort_values("Abs_t", ascending=True)
     df_resid = float(result.model.df_resid)
     threshold = stats.t.ppf(1 - alpha / 2, df_resid) if df_resid > 0 else np.nan
@@ -381,7 +424,7 @@ def observed_vs_predicted(result: DOEModelResult) -> go.Figure:
 
 def influence_plot(result: DOEModelResult, diagnostics: DiagnosticResult) -> go.Figure:
     table = diagnostics.influence
-    required = {"Levier", "Residu_studentise", "Cook_D", "DFFITS", "Alerte_globale"}
+    required = {"Levier", "Residu_standardise", "Cook_D", "DFFITS", "Alerte_globale"}
     if not diagnostics.available or not required.issubset(table.columns):
         figure = go.Figure()
         figure.add_annotation(
@@ -401,7 +444,7 @@ def influence_plot(result: DOEModelResult, diagnostics: DiagnosticResult) -> go.
     figure = go.Figure(
         go.Scatter(
             x=table["Levier"],
-            y=table["Residu_studentise"],
+            y=table["Residu_standardise"],
             mode="markers+text",
             text=np.where(table["Alerte_globale"], table["Observation"].astype(str), ""),
             textposition="top center",
@@ -410,7 +453,7 @@ def influence_plot(result: DOEModelResult, diagnostics: DiagnosticResult) -> go.
                 [table["Observation"], table["Cook_D"], table["DFFITS"], table["Alerte_globale"]]
             ),
             hovertemplate=(
-                "Observation=%{customdata[0]}<br>Levier=%{x:.4f}<br>Résidu studentisé=%{y:.3f}"
+                "Observation=%{customdata[0]}<br>Levier=%{x:.4f}<br>Résidu standardisé=%{y:.3f}"
                 "<br>Cook D=%{customdata[1]:.4f}<br>DFFITS=%{customdata[2]:.3f}"
                 "<br>Alerte=%{customdata[3]}<extra></extra>"
             ),
@@ -420,9 +463,9 @@ def influence_plot(result: DOEModelResult, diagnostics: DiagnosticResult) -> go.
     figure.add_hline(y=-2, line_dash="dash", line_color=RED)
     figure.add_vline(x=diagnostics.thresholds["levier"], line_dash="dash", line_color=ORANGE)
     figure.update_layout(
-        **_base_layout("Résidus studentisés, leviers et distance de Cook", height=540),
+        **_base_layout("Résidus standardisés, leviers et distance de Cook", height=540),
         xaxis_title="Levier",
-        yaxis_title="Résidu studentisé externe",
+        yaxis_title="Résidu standardisé",
         showlegend=False,
     )
     _style_axes(figure)

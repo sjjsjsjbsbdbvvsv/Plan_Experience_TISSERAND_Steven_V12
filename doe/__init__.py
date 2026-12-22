@@ -1,5 +1,6 @@
-"""Moteur DOE de l'application Plan d'Expérience TISSERAND V12 finale."""
+"""Moteur DOE de l'application Plan d'Expérience TISSERAND V13."""
 
+from .confirmation import ConfirmationAssessment, assess_confirmation
 from .designs import (
     DesignResult,
     FactorSpec,
@@ -12,33 +13,72 @@ from .designs import (
     taguchi_design,
 )
 from .diagnostics import DiagnosticResult, compute_diagnostics
-from .modeling import AnalysisConfig, DOEModelResult, fit_doe_model
-from .optimization import ResponseGoal, optimize_responses
 from .guidance import PlanRecommendation, recommend_plan
-from .confirmation import ConfirmationAssessment, assess_confirmation
+from .lenth import LenthResult, lenth_analysis
+from .mixture import mixture_design
+from .modeling import (
+    AnalysisConfig,
+    DOEModelResult,
+    box_cox,
+    fit_doe_model,
+    select_terms,
+    verification_errors,
+)
+from .optimal import LinearConstraint, d_optimal_design
+from .optimization import ResponseGoal, optimize_responses
+from .power import detectable_effect, replicates_needed, two_level_power
+from .robust import response_table, signal_to_noise, summarize_replicates
+from .screening import (
+    alias_structure,
+    definitive_screening,
+    fold_over,
+    fractional_factorial,
+    plackett_burman,
+)
+from .splitplot import split_plot_design
 from .validation import DesignValidation, validate_design
 
 __all__ = [
     "AnalysisConfig",
+    "ConfirmationAssessment",
     "DOEModelResult",
     "DesignResult",
     "DesignValidation",
     "DiagnosticResult",
     "FactorSpec",
-    "ResponseGoal",
+    "LenthResult",
+    "LinearConstraint",
     "PlanRecommendation",
-    "ConfirmationAssessment",
+    "ResponseGoal",
+    "alias_structure",
+    "assess_confirmation",
     "box_behnken_design",
+    "box_cox",
     "central_composite_design",
     "compute_diagnostics",
+    "d_optimal_design",
+    "definitive_screening",
+    "detectable_effect",
     "fit_doe_model",
+    "fold_over",
+    "fractional_factorial",
     "full_factorial",
     "hadamard_screening",
+    "lenth_analysis",
+    "mixture_design",
     "optimize_responses",
+    "plackett_burman",
+    "recommend_plan",
     "replicate_design",
+    "replicates_needed",
+    "response_table",
+    "select_terms",
+    "signal_to_noise",
+    "split_plot_design",
+    "summarize_replicates",
     "taguchi_array",
     "taguchi_design",
+    "two_level_power",
     "validate_design",
-    "recommend_plan",
-    "assess_confirmation",
+    "verification_errors",
 ]
