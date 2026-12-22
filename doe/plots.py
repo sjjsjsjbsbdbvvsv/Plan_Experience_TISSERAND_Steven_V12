@@ -9,6 +9,7 @@ from plotly.subplots import make_subplots
 from scipy import stats
 
 from .diagnostics import DiagnosticResult
+from .interactions import CLEAR, InteractionPair
 from .modeling import DOEModelResult
 
 BLUE = "#1769c2"
@@ -603,6 +604,104 @@ def interaction_plot(data: pd.DataFrame, factor_x: str, trace_factor: str, respo
         }
     )
     figure.update_layout(**interaction_layout)
+    _style_axes(figure)
+    return figure
+
+
+def interaction_matrix(answers: list[InteractionPair], response: str) -> go.Figure:
+    """Une case par paire de facteurs. Seules les interactions nettes restent en couleur."""
+    columns = min(3, len(answers))
+    rows = -(-len(answers) // columns)
+    figure = make_subplots(
+        rows=rows,
+        cols=columns,
+        subplot_titles=[
+            f"<b>{answer.first} × {answer.second}</b><br>{answer.status}" for answer in answers
+        ],
+        horizontal_spacing=0.09,
+        vertical_spacing=min(0.2, 0.42 / rows),
+    )
+    values = [answer.lines["Prevision"] for answer in answers if answer.lines is not None]
+    limits = None
+    if values:
+        # La même échelle partout permet de comparer les pentes d'une case à l'autre.
+        low, high = min(map(min, values)), max(map(max, values))
+        margin = 0.08 * (high - low) or 1.0
+        limits = [low - margin, high + margin]
+    for index, answer in enumerate(answers):
+        row, column = index // columns + 1, index % columns + 1
+        clear = answer.status == CLEAR
+        if not clear:
+            figure.add_shape(
+                type="rect",
+                x0=0,
+                x1=1,
+                y0=0,
+                y1=1,
+                xref="x domain",
+                yref="y domain",
+                fillcolor=LIGHT_GRAY,
+                line_width=0,
+                layer="below",
+                row=row,
+                col=column,
+            )
+        figure.update_yaxes(range=limits, row=row, col=column)
+        figure.update_xaxes(title_text=answer.first, row=row, col=column)
+        if column == 1:
+            figure.update_yaxes(title_text=response, row=row, col=column)
+        if answer.lines is None:
+            # Aucune droite : une pente tracée ici serait prise pour un résultat.
+            figure.add_trace(
+                go.Scatter(
+                    x=[0.5],
+                    y=[sum(limits) / 2 if limits else 0.5],
+                    mode="text",
+                    text=["?"],
+                    textfont={"size": 40, "color": GRAY},
+                    hovertext=answer.message,
+                    hoverinfo="text",
+                    showlegend=False,
+                ),
+                row=row,
+                col=column,
+            )
+            figure.update_xaxes(range=[0, 1], showticklabels=False, row=row, col=column)
+            figure.update_yaxes(showticklabels=False, row=row, col=column)
+            continue
+        palette = [BLUE, ORANGE, GREEN, RED] if clear else [GRAY, "#94a3b8", "#475569", "#a8b2c1"]
+        ends = answer.lines.groupby(answer.second, sort=False)["Prevision"].last()
+        for position, (level, line) in enumerate(answer.lines.groupby(answer.second, sort=False)):
+            label = f"{level:g}" if isinstance(level, float) else str(level)
+            figure.add_trace(
+                go.Scatter(
+                    x=line[answer.first],
+                    y=line["Prevision"],
+                    mode="lines+text",
+                    line={"color": palette[position % len(palette)], "width": 3 if clear else 2},
+                    text=[""] * (len(line) - 1) + [label],
+                    # Les étiquettes s'écartent l'une de l'autre quand deux droites se rejoignent.
+                    textposition="bottom left" if ends[level] == ends.min() else "top left",
+                    textfont={"color": palette[position % len(palette)], "size": 12},
+                    hovertemplate=(
+                        f"{answer.first}=%{{x}}<br>{answer.second}={label}"
+                        f"<br>{response}=%{{y:.4g}}<extra></extra>"
+                    ),
+                    showlegend=False,
+                ),
+                row=row,
+                col=column,
+            )
+    title = "Quels facteurs interagissent ?"
+    if values:
+        title += (
+            "<br><span style='font-size:14px'>Au bout de chaque droite : le réglage du second facteur</span>"
+        )
+    layout = _base_layout(title, height=130 + 330 * rows)
+    layout["margin"] = {"l": 72, "r": 38, "t": 140, "b": 68}
+    layout["title"].update({"y": 1 - 16 / layout["height"], "yanchor": "top"})
+    figure.update_layout(**layout)
+    figure.update_annotations(font_size=14)
     _style_axes(figure)
     return figure
 

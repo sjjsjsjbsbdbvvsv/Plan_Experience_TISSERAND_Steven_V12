@@ -16,6 +16,7 @@
 - Choix des termes un par un ou tri automatique, transformation de la réponse, Box-Cox, covariables.
 - Nombre d'essais nécessaire, plus petit effet visible, signal/bruit et tableaux de réponse.
 - Résultats de simulation : aucune valeur p, erreur de prévision et points de vérification.
+- Interactions : chaque paire de facteurs est classée « nette », « non visible » ou « impossible à dire avec ce plan », avec un graphique qui grise les paires sans interaction.
 - L'essai de confirmation est comparé à l'intervalle d'une moyenne d'autant d'essais.
 - Alerte quand le R² prédit montre que le modèle ne sait pas prévoir.
 - L'optimisation affine le meilleur réglage au lieu de s'arrêter au meilleur tirage.

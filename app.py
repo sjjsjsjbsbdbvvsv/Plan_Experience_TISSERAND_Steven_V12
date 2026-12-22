@@ -24,10 +24,12 @@ from doe.designs import (
 from doe.diagnostics import DiagnosticResult, compute_diagnostics
 from doe.guidance import PlanRecommendation, recommend_plan
 from doe.confirmation import assess_confirmation
+from doe.interactions import CLEAR, analyze_interactions, interaction_table
 from doe.modeling import AnalysisConfig, DOEModelResult, fit_doe_model
 from doe.optimization import ResponseGoal, optimize_responses
 from doe.plots import (
     influence_plot,
+    interaction_matrix,
     interaction_plot,
     main_effects_plot,
     normal_plot_standardized_effects,
@@ -1328,6 +1330,24 @@ with analysis_tab:
                     )
 
                     if len(factor_names) >= 2:
+                        interactions = analyze_interactions(result)
+                        for answer in interactions:
+                            if answer.status == CLEAR:
+                                st.success(answer.message)
+                        st.caption(
+                            "En couleur : interaction nette. En gris : aucune interaction visible, ou impossible "
+                            "à dire avec ce plan (« ? »)."
+                        )
+                        st.plotly_chart(
+                            interaction_matrix(interactions, selected_response),
+                            width="stretch",
+                            config={"displaylogo": False, "toImageButtonOptions": {"format": "png", "scale": 2}},
+                        )
+                        with st.expander("Détail de chaque paire"):
+                            for answer in interactions:
+                                st.markdown(f"- {answer.message}")
+                            st.dataframe(interaction_table(interactions), width="stretch", hide_index=True)
+
                         interaction_cols = st.columns(2)
                         factor_x = interaction_cols[0].selectbox(
                             "Facteur horizontal",

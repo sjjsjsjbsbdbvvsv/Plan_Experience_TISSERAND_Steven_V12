@@ -14,6 +14,7 @@ from .designs import (
 )
 from .diagnostics import DiagnosticResult, compute_diagnostics
 from .guidance import PlanRecommendation, recommend_plan
+from .interactions import InteractionPair, analyze_interactions, interaction_table
 from .lenth import LenthResult, lenth_analysis
 from .mixture import mixture_design
 from .modeling import (
@@ -46,11 +47,13 @@ __all__ = [
     "DesignValidation",
     "DiagnosticResult",
     "FactorSpec",
+    "InteractionPair",
     "LenthResult",
     "LinearConstraint",
     "PlanRecommendation",
     "ResponseGoal",
     "alias_structure",
+    "analyze_interactions",
     "assess_confirmation",
     "box_behnken_design",
     "box_cox",
@@ -64,6 +67,7 @@ __all__ = [
     "fractional_factorial",
     "full_factorial",
     "hadamard_screening",
+    "interaction_table",
     "lenth_analysis",
     "mixture_design",
     "optimize_responses",
