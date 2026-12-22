@@ -699,7 +699,7 @@ def interaction_matrix(answers: list[InteractionPair], response: str) -> go.Figu
         )
     layout = _base_layout(title, height=130 + 330 * rows)
     layout["margin"] = {"l": 72, "r": 38, "t": 140, "b": 68}
-    layout["title"].update({"y": 1 - 16 / layout["height"], "yanchor": "top"})
+    layout["title"].update({"y": 1 - 36 / layout["height"], "yanchor": "top"})
     figure.update_layout(**layout)
     figure.update_annotations(font_size=14)
     _style_axes(figure)
