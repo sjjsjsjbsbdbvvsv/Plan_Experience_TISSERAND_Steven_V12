@@ -27,6 +27,7 @@
 - L'essai de confirmation est comparé à l'intervalle d'une moyenne d'autant d'essais.
 - Plus de fausse alerte de courbure quand le modèle contient déjà les carrés.
 - Un essai que le modèle suit forcément n'est plus signalé comme suspect.
+- Une mesure qui s'écarte nettement est nommée, avec un seuil qui tient compte du nombre d'essais.
 - Alerte quand le R² prédit montre que le modèle ne sait pas prévoir.
 - L'optimisation affine le meilleur réglage au lieu de s'arrêter au meilleur tirage.
 

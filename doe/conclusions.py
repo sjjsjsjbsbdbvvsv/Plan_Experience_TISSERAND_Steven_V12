@@ -6,8 +6,9 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 import pandas as pd
+from scipy import stats
 
-from .diagnostics import DiagnosticResult
+from .diagnostics import DiagnosticResult, compute_diagnostics
 from .interactions import (
     CLEAR,
     UNKNOWN,
@@ -204,7 +205,8 @@ def conclude(
     not_seen = [name for name in result.factors if name not in active and name not in hinted]
 
     simplified = _simplified(result, visible)
-    reasons, stop = _doubts(result, diagnostic, bool(active), simplified is not None)
+    outliers = _outliers(result, diagnostic)
+    reasons, stop = _doubts(result, outliers, bool(active), simplified is not None)
     if active and mains_mixed_with_pairs(result):
         reasons.append(
             "Ce plan suppose que les facteurs n'interagissent pas : une forte interaction peut imiter "
@@ -225,9 +227,21 @@ def conclude(
         findings,
         not_seen if active else [],
         clear,
-        _next_step(result, active, bool(unclear), _is_curved(result), stop, simplified is None),
+        _next_step(result, active, bool(unclear), _is_curved(result), stop, simplified is None, bool(outliers)),
         active,
         simplified,
+    )
+
+
+def _refit(result: DOEModelResult, terms: list[Term]) -> DOEModelResult:
+    return fit_doe_model(
+        result.clean_original,
+        response=result.response,
+        factors=result.factors,
+        categorical_factors=result.categorical_factors,
+        config=replace(result.config, terms=terms),
+        model_units=result.model_units,
+        factor_metadata=result.factor_metadata,
     )
 
 
@@ -237,15 +251,7 @@ def _simplified(result: DOEModelResult, visible: set[Term]) -> DOEModelResult | 
     kept = [*mains, *(term for term in visible if len(term) > 1)]
     if not visible or len(kept) >= len(result.terms):
         return None
-    smaller = fit_doe_model(
-        result.clean_original,
-        response=result.response,
-        factors=result.factors,
-        categorical_factors=result.categorical_factors,
-        config=replace(result.config, terms=kept),
-        model_units=result.model_units,
-        factor_metadata=result.factor_metadata,
-    )
+    smaller = _refit(result, kept)
     before, after = (item.fit_statistics["R2_predit"] for item in (result, smaller))
     return smaller if np.isfinite(after) and after > 0 and not after <= before else None
 
@@ -256,13 +262,19 @@ def _is_curved(result: DOEModelResult) -> bool:
 
 
 def _doubts(
-    result: DOEModelResult, diagnostic: DiagnosticResult, any_effect: bool, simpler: bool
+    result: DOEModelResult, outliers: list[str], any_effect: bool, simpler: bool
 ) -> tuple[list[str], bool]:
     statistics = result.fit_statistics
     predicted, adjusted = statistics["R2_predit"], statistics["R2_ajuste"]
     reasons = []
+    if len(outliers) == 1:
+        reasons.append(f"L'essai {outliers[0]} s'écarte nettement des autres : vérifiez sa mesure.")
+    elif outliers:
+        listed = ", ".join(outliers)
+        reasons.append(f"Les essais {listed} s'écartent nettement des autres : vérifiez leurs mesures.")
     if not any_effect:
-        return ["Les écarts mesurés restent dans la variation normale des mesures."], True
+        reasons.append("Les écarts mesurés restent dans la variation normale des mesures.")
+        return reasons, True
     if result.lenth is not None:
         reasons.append("Sans essai répété, l'erreur est seulement estimée à partir des petits effets.")
     if np.isfinite(predicted) and simpler and (predicted < 0 or adjusted - predicted > 0.2):
@@ -280,12 +292,33 @@ def _doubts(
     lack = table.loc[table["Source"] == "Manque d'ajustement", "p"].dropna()
     if not lack.empty and lack.iloc[0] <= result.config.alpha:
         reasons.append("Il manque un effet dans le modèle : il ne suit pas assez bien les mesures.")
-    if diagnostic.available and "Alerte_residu" in diagnostic.influence:
-        suspects = diagnostic.influence.loc[diagnostic.influence["Alerte_residu"], "Observation"]
-        # Un essai sur vingt dépasse ce repère par hasard : on ne signale que ce qui sort de l'ordinaire.
-        if len(suspects) > max(1, 0.1 * statistics["N"]):
-            reasons.append(f"{len(suspects)} essais s'écartent du modèle : vérifiez leurs mesures.")
     return reasons, False
+
+
+def _far_from_model(result: DOEModelResult, diagnostic: DiagnosticResult) -> list[str]:
+    """Essais aberrants, en tenant compte du nombre d'essais examinés (test de Bonferroni)."""
+    freedom = float(result.model.df_resid)
+    if not diagnostic.available or freedom < 3 or result.config.deterministic:
+        return []
+    size = np.abs(diagnostic.influence["Residu_standardise"].to_numpy(dtype=float))
+    # Résidu de chaque essai, comparé au modèle ajusté sans lui.
+    remaining = np.maximum(freedom - size**2, 1e-12)
+    ratio = size * np.sqrt((freedom - 1) / remaining)
+    p_values = 2 * stats.t.sf(ratio, freedom - 1) * len(size)
+    data = result.clean_original
+    labels = data["RunOrder"] if "RunOrder" in data else diagnostic.influence["Observation"]
+    return [f"{int(label)}" for label, p in zip(labels, p_values) if p < 0.05]
+
+
+def _outliers(result: DOEModelResult, diagnostic: DiagnosticResult) -> list[str]:
+    found = _far_from_model(result, diagnostic)
+    pairs = [term for term in result.terms if len(term) > 1]
+    if found or not pairs or any(len(set(term)) < len(term) for term in pairs):
+        return found
+    # Une seule mesure fausse se répartit sur toutes les interactions et s'y cache :
+    # on la cherche aussi avec les seuls effets principaux.
+    smaller = _refit(result, [term for term in result.terms if len(term) == 1])
+    return _far_from_model(smaller, compute_diagnostics(smaller, alpha=smaller.config.alpha))
 
 
 def _next_step(
@@ -295,7 +328,13 @@ def _next_step(
     curved: bool,
     stop: bool,
     only_model: bool,
+    wrong_value: bool,
 ) -> str:
+    if wrong_value:
+        return (
+            "Vérifiez d'abord la mesure signalée, ou refaites cet essai, puis relancez l'analyse. "
+            "Une seule valeur fausse peut cacher les vrais effets."
+        )
     predicted = result.fit_statistics["R2_predit"]
     if not stop and only_model and np.isfinite(predicted) and predicted < 0:
         return "Répétez les essais pour vérifier ces effets avant de chercher un réglage."

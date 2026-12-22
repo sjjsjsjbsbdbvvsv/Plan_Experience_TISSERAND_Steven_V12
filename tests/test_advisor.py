@@ -179,3 +179,20 @@ def test_simplified_model_predicts_better():
     assert (
         conclusion.simplified.fit_statistics["R2_predit"] > result.fit_statistics["R2_predit"]
     )
+
+
+def test_wrong_measurement_is_named_without_false_alarms():
+    factors = settings(4)
+    advice = advise_plan(factors)
+    alarms = 0
+    for seed in range(40):
+        _, conclusion = measure(advice, factors, lambda d: 50 + 3 * d["R1"], seed=seed)
+        alarms += any("écarte" in reason for reason in conclusion.confidence_reasons)
+    assert alarms <= 6
+
+    def typing_error(data):
+        return 50 + 3 * data["R1"] + 30 * (data["RunOrder"] == 7)
+
+    _, conclusion = measure(advice, factors, typing_error)
+    assert any("essai 7 s'écarte" in reason for reason in conclusion.confidence_reasons)
+    assert "refaites cet essai" in conclusion.next_step
