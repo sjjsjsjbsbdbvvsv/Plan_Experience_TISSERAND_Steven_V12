@@ -6,6 +6,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from patsy import build_design_matrices
 from scipy import stats
 from statsmodels.formula.api import ols
 from statsmodels.stats.anova import anova_lm
@@ -51,10 +52,27 @@ class DOEModelResult:
                 internal[internal_name] = frame[original]
         return internal
 
+    def _prediction_summary(self, internal: pd.DataFrame, alpha: float) -> pd.DataFrame:
+        """Prévision du modèle, moyennée sur les blocs lorsqu'il en contient.
+
+        Un futur réglage n'appartient à aucun des blocs de l'étude : la prévision porte
+        donc sur un bloc moyen.
+        """
+        if "BlockFactor" not in self.clean_internal.columns or "BlockFactor" in internal.columns:
+            return self.model.get_prediction(internal).summary_frame(alpha=alpha)
+        design_info = self.model.model.data.design_info
+        levels = pd.unique(self.clean_internal["BlockFactor"])
+        matrices = [
+            np.asarray(build_design_matrices([design_info], internal.assign(BlockFactor=level))[0])
+            for level in levels
+        ]
+        average = np.mean(matrices, axis=0)
+        return self.model.get_prediction(average, transform=False).summary_frame(alpha=alpha)
+
     def predict(self, frame: pd.DataFrame, alpha: float = 0.05) -> pd.DataFrame:
         """Prédit avec des facteurs exprimés dans les unités du modèle."""
         internal = self._to_internal_prediction_frame(frame)
-        prediction = self.model.get_prediction(internal).summary_frame(alpha=alpha)
+        prediction = self._prediction_summary(internal, alpha)
         output = frame.copy().reset_index(drop=True)
         prediction = prediction.reset_index(drop=True)
         return pd.concat([output, prediction], axis=1)
@@ -70,7 +88,7 @@ class DOEModelResult:
                 continue
             low = float(metadata.get("low"))
             high = float(metadata.get("high"))
-            center = float(metadata.get("center", (low + high) / 2.0))
+            center = (low + high) / 2.0
             half_range = (high - low) / 2.0
             if abs(half_range) <= 1e-12:
                 converted[factor] = 0.0
@@ -88,7 +106,7 @@ class DOEModelResult:
                 continue
             low = float(metadata.get("low"))
             high = float(metadata.get("high"))
-            center = float(metadata.get("center", (low + high) / 2.0))
+            center = (low + high) / 2.0
             converted[factor] = center + pd.to_numeric(converted[factor]) * ((high - low) / 2.0)
         return converted
 
@@ -110,7 +128,7 @@ class DOEModelResult:
         """Prédit à partir de réglages saisis dans les unités atelier."""
         model_frame = self.physical_to_model(frame)
         internal = self._to_internal_prediction_frame(model_frame)
-        prediction = self.model.get_prediction(internal).summary_frame(alpha=alpha)
+        prediction = self._prediction_summary(internal, alpha)
         output = frame.copy().reset_index(drop=True)
         return pd.concat([output, prediction.reset_index(drop=True)], axis=1)
 
@@ -313,7 +331,11 @@ def _curvature_test(
 
     matrix = data[quantitative_internal].to_numpy(dtype=float)
     center_mask = np.all(np.isclose(matrix, 0.0, atol=1e-9), axis=1)
-    corner_mask = np.all(np.isclose(np.abs(matrix), 1.0, atol=1e-9), axis=1)
+    # Dans un CCD rotatable inscrit, les sommets sont à la même distance du centre, sous 1.
+    magnitude = np.abs(matrix)
+    corner_mask = np.all(np.isclose(magnitude, magnitude[:, :1], atol=1e-6), axis=1) & (
+        magnitude[:, 0] > 0.1
+    )
     center_values = data.loc[center_mask, response_internal].to_numpy(dtype=float)
     corner_values = data.loc[corner_mask, response_internal].to_numpy(dtype=float)
 
@@ -448,7 +470,9 @@ def fit_doe_model(
 
     factor_internal = [factor_map[name] for name in factors]
     quantitative_internal = [factor_map[name] for name in factors if name in quantitative_set]
-    lack_of_fit = _lack_of_fit_table(model, clean_internal, factor_internal, response_internal)
+    # Deux essais identiques placés dans des blocs différents ne sont pas de l'erreur pure.
+    replicate_columns = factor_internal + ([block_internal] if block_internal else [])
+    lack_of_fit = _lack_of_fit_table(model, clean_internal, replicate_columns, response_internal)
     curvature = _curvature_test(clean_internal, quantitative_internal, response_internal)
 
     return DOEModelResult(

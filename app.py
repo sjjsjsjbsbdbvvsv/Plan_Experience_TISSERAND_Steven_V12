@@ -1,19 +1,21 @@
 from __future__ import annotations
 
+import html
 import io
 import json
-from dataclasses import asdict
 from typing import Any
 
 import numpy as np
 import pandas as pd
 import streamlit as st
 
+from doe.blocking import block_confounding
 from doe.designs import (
     DesignResult,
     FactorSpec,
     box_behnken_design,
     central_composite_design,
+    code_physical,
     full_factorial,
     hadamard_screening,
     replicate_design,
@@ -35,9 +37,18 @@ from doe.plots import (
     response_surface,
 )
 from doe.reporting import build_pdf_report, dataframe_to_excel_bytes
+from doe.storage import (
+    OBSERVATION_COLUMN,
+    apply_edits,
+    merge_imported_results,
+    new_token,
+    read_project,
+    read_results_file,
+    write_project,
+)
 from doe.validation import DesignValidation, validate_design
 
-st.set_page_config(page_title="DOE TISSERAND V12.1 — Version finale", layout="wide", page_icon="🧪")
+st.set_page_config(page_title="DOE TISSERAND V12.2", layout="wide", page_icon="🧪")
 
 
 # -----------------------------------------------------------------------------
@@ -126,6 +137,10 @@ def initialize_state() -> None:
         "discard_pieces": 5,
         "measure_pieces": 3,
         "stabilization_minutes": 5,
+        "save_token": None,
+        "save_error": None,
+        "editor_version": 0,
+        "current_run": None,
     }
     for key, value in defaults.items():
         if key not in st.session_state:
@@ -166,9 +181,6 @@ def factor_specs_from_table(table: pd.DataFrame) -> list[FactorSpec]:
                 hard_to_change=bool(row.get("Difficile_à_changer", False)),
             )
         else:
-            low = float(row["Bas"])
-            high = float(row["Haut"])
-            center = float(row["Centre"]) if pd.notna(row.get("Centre")) else (low + high) / 2
             numeric_levels: list[float] = []
             if levels:
                 try:
@@ -177,6 +189,17 @@ def factor_specs_from_table(table: pd.DataFrame) -> list[FactorSpec]:
                     raise ValueError(
                         f"Les niveaux personnalisés du facteur '{name}' doivent être numériques."
                     ) from exc
+            if numeric_levels:
+                low, high = min(numeric_levels), max(numeric_levels)
+            else:
+                if pd.isna(row["Bas"]) or pd.isna(row["Haut"]):
+                    raise ValueError(f"Renseignez les valeurs Bas et Haut du facteur '{name}'.")
+                low, high = float(row["Bas"]), float(row["Haut"])
+            if low >= high:
+                raise ValueError(f"Facteur '{name}' : la valeur Bas doit être inférieure à Haut.")
+            center = float(row["Centre"]) if pd.notna(row.get("Centre")) else (low + high) / 2
+            if not low < center < high:
+                center = (low + high) / 2
             factor = FactorSpec(
                 name=name,
                 kind="integer" if factor_type == "Entier" else "quantitative",
@@ -191,6 +214,18 @@ def factor_specs_from_table(table: pd.DataFrame) -> list[FactorSpec]:
     if not factors:
         raise ValueError("Définissez au moins un facteur.")
     return factors
+
+
+def ignored_centers(table: pd.DataFrame, factors: list[FactorSpec]) -> list[str]:
+    """Facteurs dont le centre saisi est hors des bornes et remplacé par le milieu."""
+    typed = {str(row["Nom"]).strip(): row.get("Centre") for _, row in table.iterrows()}
+    return [
+        factor.name
+        for factor in factors
+        if factor.kind != "categorical"
+        and pd.notna(typed.get(factor.name))
+        and not np.isclose(float(typed[factor.name]), factor.midpoint())
+    ]
 
 
 def response_names() -> list[str]:
@@ -251,6 +286,10 @@ def create_design(
     alpha_mode: str,
     replicates: int,
 ) -> DesignResult:
+    # Avec des répétitions, les blocs portent sur le plan répété et non sur le plan de base.
+    requested_blocks = blocks
+    if replicates > 1:
+        blocks = 1
     if plan_label == "Factoriel complet":
         result = full_factorial(factors, randomize=randomize, seed=seed, blocks=blocks)
     elif plan_label == "Criblage Hadamard":
@@ -291,37 +330,66 @@ def create_design(
         raise ValueError(f"Type de plan inconnu : {plan_label}")
 
     if replicates > 1:
+        result.metadata["blocks"] = requested_blocks
         result = replicate_design(result, replicates=replicates, seed=seed)
+    result.metadata["plan_id"] = new_token()
     return result
 
 
-def merge_responses_into_design(result: DesignResult, old_data: pd.DataFrame | None = None) -> pd.DataFrame:
+def empty_measurements(result: DesignResult) -> pd.DataFrame:
     data = result.design.copy()
     for response in response_names():
         data[response] = np.nan
-    data["Observation atelier"] = ""
-    if old_data is not None and not old_data.empty and len(old_data) == len(data):
-        for column in [*response_names(), "Observation atelier"]:
-            if column in old_data.columns:
-                data[column] = old_data[column].values
+    data[OBSERVATION_COLUMN] = ""
     return data
+
+
+def measurement_count() -> int:
+    data = st.session_state.experiment_data
+    columns = [name for name in response_names() if name in data.columns]
+    return int(data[columns].notna().any(axis=1).sum()) if columns else 0
+
+
+def reset_analysis() -> None:
+    st.session_state.models = {}
+    st.session_state.diagnostics = {}
+    st.session_state.optimization_results = None
+    st.session_state.confirmation_results = {}
+
+
+def activate_design(result: DesignResult, validation: DesignValidation, source: dict[str, Any]) -> None:
+    st.session_state.design_result = result
+    st.session_state.design_validation = validation
+    st.session_state.experiment_data = empty_measurements(result)
+    st.session_state.editor_version += 1
+    st.session_state.current_run = None
+    st.session_state.last_plan_choice = source
+    reset_analysis()
+    autosave()
 
 
 def validation_for_plan(result: DesignResult) -> DesignValidation:
     rsm = result.metadata.get("plan_type") in {"ccd", "box_behnken"}
-    return validate_design(result.coded_design, require_pairwise_balance=not rsm)
+    coded = result.coded_design
+    if result.metadata.get("plan_type") == "screening_hadamard" and result.metadata.get("center_points"):
+        # Les points centraux s'ajoutent à la table : l'équilibre se juge sur les sommets.
+        names = [name for name in coded if name not in {"StdOrder", "RunOrder", "Block", "Replicate"}]
+        coded = coded[(coded[names] != 0).any(axis=1)]
+    return validate_design(coded, require_pairwise_balance=not rsm)
 
 
 def analysis_frame(use_coded: bool) -> pd.DataFrame:
     result: DesignResult = st.session_state.design_result
     experiment = st.session_state.experiment_data.reset_index(drop=True)
-    base = result.coded_design.copy() if use_coded else result.design.copy()
+    base = result.design.copy()
+    if use_coded:
+        base = code_physical(base, factor_specs_from_table(st.session_state.factor_table))
     base = base.reset_index(drop=True)
     for response in response_names():
         if response in experiment.columns:
             base[response] = pd.to_numeric(experiment[response], errors="coerce")
-    if "Observation atelier" in experiment.columns:
-        base["Observation atelier"] = experiment["Observation atelier"]
+    if OBSERVATION_COLUMN in experiment.columns:
+        base[OBSERVATION_COLUMN] = experiment[OBSERVATION_COLUMN]
     return base
 
 
@@ -386,6 +454,52 @@ def project_json_bytes() -> bytes:
     return json.dumps(payload, ensure_ascii=False, indent=2, default=str).encode("utf-8")
 
 
+def autosave() -> None:
+    """Enregistre le projet sur le serveur, sous l'adresse privée affichée dans le navigateur."""
+    if st.session_state.design_result is None:
+        return
+    if st.session_state.save_token is None:
+        st.session_state.save_token = new_token()
+    try:
+        write_project(st.session_state.save_token, project_json_bytes())
+        st.session_state.save_error = None
+    except OSError as exc:
+        st.session_state.save_error = str(exc)
+    st.query_params["projet"] = st.session_state.save_token
+
+
+def latest_measurements() -> pd.DataFrame:
+    """Dernières mesures enregistrées, y compris depuis un autre appareil."""
+    current = st.session_state.experiment_data
+    if st.session_state.save_token is None:
+        return current
+    try:
+        content = read_project(st.session_state.save_token)
+    except OSError:
+        return current
+    if content is None:
+        return current
+    payload = json.loads(content)
+    plan_id = st.session_state.design_result.metadata.get("plan_id")
+    if payload.get("metadata", {}).get("plan_id") != plan_id:
+        raise ValueError(
+            "Le plan a été remplacé depuis un autre appareil. Rechargez la page pour l'ouvrir."
+        )
+    stored = pd.DataFrame(payload.get("experiment_data", []))
+    if len(stored) != len(current) or list(stored.columns) != list(current.columns):
+        return current
+    for response in response_names():
+        stored[response] = pd.to_numeric(stored[response], errors="coerce").astype(float)
+    return stored
+
+
+def save_measurements_table(data: pd.DataFrame) -> None:
+    st.session_state.experiment_data = data
+    st.session_state.editor_version += 1
+    reset_analysis()
+    autosave()
+
+
 def load_project_json(uploaded: Any) -> None:
     payload = json.load(uploaded)
     st.session_state.project_name = payload.get("project_name", "Projet DOE")
@@ -405,15 +519,174 @@ def load_project_json(uploaded: Any) -> None:
         physical_design = design[
             [column for column in ["StdOrder", "RunOrder", "Block", "Replicate", *factor_columns] if column in design]
         ].copy()
+        metadata.setdefault("plan_id", new_token())
+        for response in response_names():
+            if response not in design:
+                design[response] = np.nan
+            design[response] = pd.to_numeric(design[response], errors="coerce").astype(float)
+        if OBSERVATION_COLUMN not in design:
+            design[OBSERVATION_COLUMN] = ""
+        design[OBSERVATION_COLUMN] = design[OBSERVATION_COLUMN].fillna("").astype(str)
         st.session_state.design_result = DesignResult(physical_design, coded, metadata)
         st.session_state.experiment_data = design
         st.session_state.design_validation = validation_for_plan(st.session_state.design_result)
-    st.session_state.models = {}
-    st.session_state.diagnostics = {}
-    st.session_state.optimization_results = None
-    st.session_state.confirmation_results = {}
-    for editor_key in ("factor_editor_v121", "response_editor_v121", "experiment_editor_v121"):
+    else:
+        st.session_state.design_result = None
+        st.session_state.design_validation = None
+        st.session_state.experiment_data = pd.DataFrame()
+    reset_analysis()
+    st.session_state.editor_version += 1
+    st.session_state.current_run = None
+    for editor_key in ("factor_editor_v121", "response_editor_v121"):
         st.session_state.pop(editor_key, None)
+
+
+def restore_from_address() -> None:
+    """Rouvre le projet indiqué dans l'adresse, par exemple après une mise en veille du téléphone."""
+    token = st.query_params.get("projet")
+    if not token or st.session_state.save_token is not None:
+        return
+    try:
+        content = read_project(token)
+        if content is None:
+            raise ValueError("sauvegarde introuvable sur ce serveur")
+        load_project_json(io.BytesIO(content))
+        st.session_state.save_token = token
+    except Exception as exc:
+        st.query_params.clear()
+        st.warning(f"Le projet de cette adresse n'a pas pu être rouvert : {exc}.")
+
+
+def next_run_to_measure(data: pd.DataFrame, responses: list[str], after: int = 0) -> int:
+    """Prochain essai incomplet, en respectant l'ordre de réalisation."""
+    incomplete = data.loc[data[responses].isna().any(axis=1), "RunOrder"].astype(int).tolist()
+    following = [run for run in incomplete if run > after]
+    return (following or incomplete or [int(data["RunOrder"].max())])[0]
+
+
+def single_run_entry(responses: list[str]) -> None:
+    """Saisie d'un essai à la fois, lisible sur un téléphone."""
+    if not responses:
+        st.error("Aucune réponse n'est définie.")
+        return
+    try:
+        data = latest_measurements()
+    except ValueError as exc:
+        st.error(str(exc))
+        return
+    if not data.equals(st.session_state.experiment_data):
+        st.session_state.experiment_data = data
+        st.session_state.editor_version += 1
+        reset_analysis()
+
+    runs = sorted(data["RunOrder"].astype(int))
+    if st.session_state.current_run not in runs:
+        st.session_state.current_run = next_run_to_measure(data, responses)
+    run = st.session_state.current_run
+    position = runs.index(run)
+    row_index = data.index[data["RunOrder"].astype(int) == run][0]
+    row = data.loc[row_index]
+
+    done = int(data[responses].notna().all(axis=1).sum())
+    if done == len(data):
+        st.success("Tous les essais sont mesurés. Passez à l'onglet Analyser.")
+    title = f"Essai {run} sur {len(runs)}"
+    if data["Block"].nunique() > 1:
+        title += f" — bloc {row['Block']}"
+        if position and data.loc[data["RunOrder"].astype(int) == runs[position - 1], "Block"].iloc[0] != row["Block"]:
+            st.info(f"Début du bloc {row['Block']} : terminez le bloc précédent avant de continuer.")
+    st.markdown(f"### {title}")
+
+    lines = []
+    for factor in factor_specs_from_table(st.session_state.factor_table):
+        value = row[factor.name]
+        shown = f"{value:.6g}" if isinstance(value, (int, float, np.number)) else str(value)
+        lines.append(
+            f'<div class="doe-setting"><span>{html.escape(factor.name)}</span>'
+            f"<b>{html.escape(shown)} {html.escape(factor.unit)}</b></div>"
+        )
+    st.markdown(f'<div class="doe-card">{"".join(lines)}</div>', unsafe_allow_html=True)
+
+    table = st.session_state.response_table.set_index("Réponse")
+    widget_scope = f"{st.session_state.design_result.metadata.get('plan_id')}_{run}"
+    with st.form(f"run_form_{widget_scope}", enter_to_submit=False):
+        values: dict[str, float | None] = {}
+        for response in responses:
+            unit = table["Unité"].get(response) if "Unité" in table else None
+            suffix = f" ({unit})" if isinstance(unit, str) and unit else ""
+            current = row[response]
+            values[response] = st.number_input(
+                f"{response}{suffix}",
+                value=float(current) if pd.notna(current) else None,
+                step=0.001,
+                format="%.10g",
+                placeholder="Moyenne des pièces mesurées",
+                key=f"run_{widget_scope}_{response}",
+            )
+        note = st.text_input(
+            "Observation",
+            value=str(row[OBSERVATION_COLUMN] or ""),
+            placeholder="Incident, réglage modifié…",
+            key=f"run_{widget_scope}_note",
+        )
+        submitted = st.form_submit_button(
+            "Enregistrer et passer au suivant", type="primary", use_container_width=True
+        )
+    if submitted:
+        for response, value in values.items():
+            data.loc[row_index, response] = np.nan if value is None else float(value)
+        data.loc[row_index, OBSERVATION_COLUMN] = note
+        save_measurements_table(data)
+        if all(value is not None for value in values.values()):
+            st.session_state.current_run = next_run_to_measure(data, responses, after=run)
+            st.toast(f"Essai {run} enregistré.")
+        else:
+            st.toast(f"Essai {run} enregistré, mesures incomplètes.")
+        st.rerun()
+
+    previous, following = st.columns(2)
+    if previous.button("Essai précédent", disabled=position == 0, width="stretch"):
+        st.session_state.current_run = runs[position - 1]
+        st.rerun()
+    if following.button("Essai suivant", disabled=position == len(runs) - 1, width="stretch"):
+        st.session_state.current_run = runs[position + 1]
+        st.rerun()
+
+
+def table_entry(responses: list[str], disabled_columns: list[str]) -> None:
+    """Saisie de tous les essais dans un tableau."""
+    st.caption(
+        "Saisissez plusieurs résultats à la suite, puis cliquez sur « Enregistrer les mesures ». "
+        "Aucun recalcul n'est lancé tant que vous n'avez pas validé."
+    )
+    before = st.session_state.experiment_data
+    with st.form("experiment_data_form", clear_on_submit=False, enter_to_submit=False):
+        edited = st.data_editor(
+            before,
+            width="stretch",
+            hide_index=True,
+            disabled=disabled_columns,
+            num_rows="fixed",
+            key=f"experiment_editor_{st.session_state.editor_version}",
+        )
+        submitted = st.form_submit_button(
+            "Enregistrer les mesures", type="primary", use_container_width=True
+        )
+    if submitted:
+        try:
+            # Les mesures saisies entre-temps sur un autre appareil sont conservées.
+            merged = apply_edits(
+                latest_measurements(), before, edited, [*responses, OBSERVATION_COLUMN]
+            )
+        except ValueError as exc:
+            st.error(str(exc))
+            return
+        save_measurements_table(merged)
+        st.toast("Mesures enregistrées.")
+        st.rerun()
+
+
+restore_from_address()
 
 
 # -----------------------------------------------------------------------------
@@ -428,12 +701,15 @@ st.markdown(
     .doe-card {background:#ffffff; border:1px solid #e5e7eb; border-radius:0.85rem; padding:1rem 1.15rem; margin:0.4rem 0 0.9rem 0;}
     .doe-card h4 {margin-top:0; color:#0f172a;}
     .doe-help {color:#475569; font-size:0.95rem;}
+    .doe-setting {display:flex; justify-content:space-between; gap:1rem; padding:0.55rem 0; border-bottom:1px solid #e5e7eb; color:#0f172a; font-size:1.1rem;}
+    .doe-setting:last-child {border-bottom:none;}
+    .doe-setting b {white-space:nowrap; font-size:1.25rem;}
     </style>
     """,
     unsafe_allow_html=True,
 )
 
-st.title("Plan d'Expérience TISSERAND — V12.1 finale")
+st.title("Plan d'Expérience TISSERAND — V12.2")
 st.caption(
     "Créer le plan, saisir les essais, comprendre les facteurs influents, prévoir les réponses, "
     "optimiser les réglages et confirmer le résultat — avec un parcours guidé et tous les détails experts disponibles."
@@ -459,10 +735,24 @@ with st.sidebar:
     if project_upload is not None and st.button("Importer le projet", width="stretch"):
         try:
             load_project_json(project_upload)
+            # Un projet importé reçoit sa propre adresse : il n'écrase pas le précédent.
+            st.session_state.save_token = None
+            st.query_params.clear()
+            autosave()
             st.success("Projet chargé.")
             st.rerun()
         except Exception as exc:
             st.error(f"Import impossible : {exc}")
+    if st.session_state.save_error:
+        st.error(
+            "Sauvegarde automatique impossible : téléchargez régulièrement le projet JSON. "
+            f"({st.session_state.save_error})"
+        )
+    elif st.session_state.save_token:
+        st.caption(
+            "Sauvegarde automatique active. Ouvrez la même adresse sur un autre appareil pour "
+            "continuer la saisie. Toute personne qui a cette adresse peut modifier le projet."
+        )
     st.markdown("---")
     st.info(
         "Toutes les fonctions de la V11 sont conservées. Le parcours guidé masque seulement les options avancées pour accélérer l'utilisation."
@@ -485,6 +775,16 @@ with configuration_tab:
         "L'application recommande ensuite un plan, mais tous les choix manuels restent disponibles.</div>",
         unsafe_allow_html=True,
     )
+
+    measured_runs = measurement_count()
+    replace_allowed = True
+    if measured_runs:
+        replace_allowed = st.checkbox(
+            f"Autoriser le remplacement du plan : les mesures de {measured_runs} essai(s) seront effacées",
+            value=False,
+            key=f"replace_plan_{st.session_state.editor_version}",
+            help="Sauvegardez d'abord le projet JSON si vous voulez garder ces mesures.",
+        )
 
     st.markdown("### Facteurs et réponses")
     st.caption(
@@ -526,6 +826,7 @@ with configuration_tab:
             "Enregistrer les facteurs et réponses",
             type="primary",
             use_container_width=True,
+            disabled=not replace_allowed,
         )
 
     if save_configuration:
@@ -534,15 +835,22 @@ with configuration_tab:
         st.session_state.design_result = None
         st.session_state.design_validation = None
         st.session_state.experiment_data = pd.DataFrame()
-        st.session_state.models = {}
-        st.session_state.diagnostics = {}
-        st.session_state.optimization_results = None
+        reset_analysis()
+        # Le prochain plan aura une nouvelle adresse : l'ancien reste disponible à la sienne.
+        st.session_state.save_token = None
+        st.query_params.clear()
         st.success("Facteurs et réponses enregistrés. Vous pouvez maintenant générer le plan.")
         st.rerun()
 
     recommendation: PlanRecommendation | None = None
     try:
         current_factors = factor_specs_from_table(st.session_state.factor_table)
+        ignored = ignored_centers(st.session_state.factor_table, current_factors)
+        if ignored:
+            st.warning(
+                "Centre hors des valeurs Bas et Haut pour : " + ", ".join(ignored)
+                + ". Le milieu de la plage est utilisé à la place."
+            )
         choice_cols = st.columns([2, 1])
         st.session_state.study_goal = choice_cols[0].selectbox(
             "But principal de l'étude",
@@ -582,10 +890,10 @@ with configuration_tab:
         "Générer le plan recommandé",
         type="primary",
         width="stretch",
+        disabled=not replace_allowed,
     ):
         try:
             settings = recommendation.settings
-            old_data = st.session_state.experiment_data.copy()
             result = create_design(
                 recommendation.plan_label,
                 current_factors,
@@ -601,16 +909,11 @@ with configuration_tab:
             validation = validation_for_plan(result)
             if not validation.is_valid:
                 raise ValueError("; ".join(validation.errors))
-            st.session_state.design_result = result
-            st.session_state.design_validation = validation
-            st.session_state.experiment_data = merge_responses_into_design(result, old_data)
-            st.session_state.models = {}
-            st.session_state.diagnostics = {}
-            st.session_state.optimization_results = None
-            st.session_state.last_plan_choice = {
-                "source": "recommandation",
-                "objective": st.session_state.study_goal,
-            }
+            activate_design(
+                result,
+                validation,
+                {"source": "recommandation", "objective": st.session_state.study_goal},
+            )
             st.success(f"Plan créé et contrôlé : {len(result.design)} essais.")
         except Exception as exc:
             st.error(f"Création impossible : {exc}")
@@ -651,10 +954,11 @@ with configuration_tab:
                 "CCD — points axiaux", ["Face centrée", "Rotatable"], key="custom_alpha_mode"
             )
 
-        if st.button("Générer le plan personnalisé", width="stretch"):
+        if st.button(
+            "Générer le plan personnalisé", width="stretch", disabled=not replace_allowed
+        ):
             try:
                 factors = factor_specs_from_table(st.session_state.factor_table)
-                old_data = st.session_state.experiment_data.copy()
                 result = create_design(
                     custom_plan_label,
                     factors,
@@ -670,14 +974,7 @@ with configuration_tab:
                 validation = validation_for_plan(result)
                 if not validation.is_valid:
                     raise ValueError("; ".join(validation.errors))
-                st.session_state.design_result = result
-                st.session_state.design_validation = validation
-                st.session_state.experiment_data = merge_responses_into_design(result, old_data)
-                st.session_state.pop("experiment_editor_v121", None)
-                st.session_state.models = {}
-                st.session_state.diagnostics = {}
-                st.session_state.optimization_results = None
-                st.session_state.last_plan_choice = {"source": "personnalisé"}
+                activate_design(result, validation, {"source": "personnalisé"})
                 st.success(f"Plan créé et contrôlé : {len(result.design)} essais.")
             except Exception as exc:
                 st.error(f"Création impossible : {exc}")
@@ -692,6 +989,30 @@ with configuration_tab:
         metric_cols[2].metric("Blocs", result.metadata.get("blocks", 1))
         metric_cols[3].metric("Randomisé", "Oui" if result.metadata.get("randomized") else "Non")
         st.dataframe(result.design, width="stretch", hide_index=True)
+
+        if result.design["Block"].nunique() > 1:
+            factor_columns = [
+                factor.name for factor in factor_specs_from_table(st.session_state.factor_table)
+            ]
+            confounding = block_confounding(result.design[factor_columns], result.design["Block"])
+            mixed_mains = confounding[(confounding["Ordre"] == 1) & (confounding["Part_confondue"] > 0.001)]
+            lost = confounding[(confounding["Ordre"] == 2) & (confounding["Part_confondue"] > 0.999)]
+            if not mixed_mains.empty:
+                st.warning(
+                    "Effets de facteurs partiellement mélangés avec les blocs : "
+                    + ", ".join(mixed_mains["Effet"])
+                    + ". Essayez un autre nombre de blocs ou de répétitions."
+                )
+            if not lost.empty:
+                st.warning(
+                    "Avec ce nombre de blocs, ces effets ne peuvent pas être séparés des blocs : "
+                    + ", ".join(lost["Effet"]) + ". Ne les interprétez pas."
+                )
+            if mixed_mains.empty:
+                st.success("Les effets principaux des facteurs sont séparés des blocs.")
+            st.caption("Réalisez tous les essais d'un bloc avant de passer au suivant.")
+            with st.expander("Confusion entre les effets et les blocs"):
+                st.dataframe(confounding, width="stretch", hide_index=True)
 
         if validation is not None:
             if validation.warnings:
@@ -751,56 +1072,42 @@ with execution_tab:
         )
 
         upload = st.file_uploader("Importer des résultats CSV ou Excel", type=["csv", "xlsx"], key="data_upload")
-        if upload is not None:
+        if upload is not None and st.button("Importer ces résultats", width="stretch"):
             try:
-                imported = pd.read_csv(upload) if upload.name.lower().endswith(".csv") else pd.read_excel(upload)
-                if len(imported) != len(st.session_state.experiment_data):
-                    st.error(
-                        f"Le fichier contient {len(imported)} lignes alors que le plan comporte "
-                        f"{len(st.session_state.experiment_data)} essais."
+                imported = read_results_file(upload.getvalue(), upload.name)
+                save_measurements_table(
+                    merge_imported_results(
+                        latest_measurements(),
+                        imported,
+                        factors=[
+                            factor.name
+                            for factor in factor_specs_from_table(st.session_state.factor_table)
+                        ],
+                        responses=response_names(),
                     )
-                else:
-                    merged = st.session_state.experiment_data.copy()
-                    for column in imported.columns:
-                        if column in merged.columns:
-                            merged[column] = imported[column].values
-                    st.session_state.experiment_data = merged
-                    st.success("Données importées.")
+                )
+                st.success("Résultats importés.")
             except Exception as exc:
-                st.error(f"Lecture impossible : {exc}")
+                st.error(f"Import impossible : {exc}")
 
         response_columns = response_names()
         disabled_columns = [
             column
             for column in st.session_state.experiment_data.columns
-            if column not in [*response_columns, "Observation atelier"]
+            if column not in [*response_columns, OBSERVATION_COLUMN]
         ]
-        st.caption(
-            "Saisissez plusieurs résultats à la suite, puis cliquez sur « Enregistrer les mesures ». "
-            "Aucun recalcul n'est lancé tant que vous n'avez pas validé."
+        on_phone = "Mobi" in (st.context.headers.get("User-Agent") or "")
+        entry_mode = st.radio(
+            "Mode de saisie",
+            ["Un essai à la fois", "Tableau complet"],
+            index=0 if on_phone else 1,
+            horizontal=True,
+            key="entry_mode",
         )
-        with st.form("experiment_data_form", clear_on_submit=False, enter_to_submit=False):
-            edited = st.data_editor(
-                st.session_state.experiment_data,
-                width="stretch",
-                hide_index=True,
-                disabled=disabled_columns,
-                num_rows="fixed",
-                key="experiment_editor_v121",
-            )
-            save_measurements = st.form_submit_button(
-                "Enregistrer les mesures",
-                type="primary",
-                use_container_width=True,
-            )
-
-        if save_measurements:
-            st.session_state.experiment_data = edited.copy()
-            st.session_state.models = {}
-            st.session_state.diagnostics = {}
-            st.session_state.optimization_results = None
-            st.success("Mesures enregistrées.")
-            st.rerun()
+        if entry_mode == "Un essai à la fois":
+            single_run_entry(response_columns)
+        else:
+            table_entry(response_columns, disabled_columns)
 
         saved_data = st.session_state.experiment_data
         completeness = st.columns(max(1, len(response_columns)))
@@ -859,20 +1166,19 @@ with analysis_tab:
                 )
                 expert_coded = controls[2].checkbox("Ajuster en unités codées", value=True, key="analysis_coded")
                 alpha = controls[3].selectbox("Seuil α", [0.10, 0.05, 0.01], index=1, key="analysis_alpha")
-                block_options = ["Aucun"] + (
-                    ["Block"] if "Block" in st.session_state.experiment_data.columns else []
+                has_blocks = st.session_state.experiment_data["Block"].nunique() > 1
+                block_selection = controls[4].selectbox(
+                    "Effet de bloc",
+                    ["Block", "Aucun"] if has_blocks else ["Aucun"],
+                    key=f"analysis_block_{st.session_state.design_result.metadata.get('plan_id')}",
                 )
-                block_selection = controls[4].selectbox("Effet de bloc", block_options, key="analysis_block")
 
             if st.session_state.ui_mode == "Parcours guidé":
                 include_interactions = guided_interactions
                 include_quadratic = guided_quadratic
                 use_coded = True
                 alpha_value = 0.05
-                block_value = "Block" if (
-                    "Block" in st.session_state.experiment_data.columns
-                    and st.session_state.design_result.metadata.get("blocks", 1) > 1
-                ) else "Aucun"
+                block_value = "Block" if has_blocks else "Aucun"
                 st.caption(
                     "Réglage automatique : "
                     + ("effets principaux + interactions" if include_interactions else "effets principaux")

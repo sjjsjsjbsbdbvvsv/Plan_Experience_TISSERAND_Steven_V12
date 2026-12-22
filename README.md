@@ -1,4 +1,4 @@
-# Plan d'Expérience TISSERAND — V12 finale
+# Plan d'Expérience TISSERAND — V12.2
 
 Application Streamlit destinée à préparer, exécuter, analyser et optimiser des plans d'expériences industriels, avec un parcours particulièrement adapté à l'injection plastique.
 
@@ -89,19 +89,25 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
+## Sauvegarde automatique
+
+Chaque projet est enregistré dans le dossier `sauvegardes/` (modifiable par la variable `DOE_SAVE_DIR`). L'adresse de la page contient un code propre au projet : toute personne qui a cette adresse peut ouvrir et modifier le projet. Sur un hébergement dont le disque est temporaire, gardez aussi le fichier JSON.
+
 ## Tests
 
 ```bash
 python -m pytest -q
 ```
 
-La livraison contient **24 tests automatisés** couvrant les plans, l'orthogonalité, la modélisation, les modèles saturés, les diagnostics, les prédictions, l'optimisation, la confirmation et les graphiques.
+Les tests automatisés couvrent les plans, les blocs, l'orthogonalité, l'import, la sauvegarde, la modélisation, les modèles saturés, les diagnostics, les prédictions, l'optimisation, la confirmation et les graphiques.
 
 ## Structure
 
 ```text
 app.py                  Interface Streamlit guidée et experte
 doe/designs.py          Génération et codage des plans
+doe/blocking.py         Répartition en blocs sans confusion avec les facteurs
+doe/storage.py          Import des résultats et sauvegarde automatique
 doe/validation.py       Équilibre, orthogonalité et rang
 doe/guidance.py         Recommandation simple du plan
 doe/modeling.py         Régression, ANOVA, PRESS et prédiction

@@ -7,6 +7,8 @@ from typing import Any, Iterable, Literal
 import numpy as np
 import pandas as pd
 
+from .blocking import assign_blocks
+
 FactorKind = Literal["quantitative", "integer", "categorical"]
 
 
@@ -77,21 +79,46 @@ def _randomize_and_annotate(
     n = len(physical)
     standard_order = np.arange(1, n + 1)
     rng = np.random.default_rng(seed)
-    permutation = rng.permutation(n) if randomize else np.arange(n)
+    blocks = max(1, int(blocks))
+    if blocks == 1:
+        block_values = np.ones(n, dtype=int)
+        permutation = rng.permutation(n) if randomize else np.arange(n)
+    else:
+        # Les blocs sont définis sur le plan lui-même, puis les essais sont tirés au
+        # sort à l'intérieur de chaque bloc et les blocs réalisés l'un après l'autre.
+        replicates = coded["Replicate"] if "Replicate" in coded.columns else None
+        block_values = assign_blocks(
+            coded.drop(columns="Replicate", errors="ignore"), blocks, rng, replicates
+        )
+        if randomize:
+            block_values = (rng.permutation(blocks) + 1)[block_values - 1]
+        within = rng.permutation(n) if randomize else np.arange(n)
+        permutation = np.lexsort((within, block_values))
 
     physical = physical.iloc[permutation].reset_index(drop=True)
     coded = coded.iloc[permutation].reset_index(drop=True)
-    physical.insert(0, "StdOrder", standard_order[permutation])
-    physical.insert(1, "RunOrder", np.arange(1, n + 1))
-    coded.insert(0, "StdOrder", standard_order[permutation])
-    coded.insert(1, "RunOrder", np.arange(1, n + 1))
-
-    if blocks < 1:
-        blocks = 1
-    block_values = np.tile(np.arange(1, blocks + 1), int(np.ceil(n / blocks)))[:n]
-    physical.insert(2, "Block", block_values)
-    coded.insert(2, "Block", block_values)
+    for frame in (physical, coded):
+        frame.insert(0, "StdOrder", standard_order[permutation])
+        frame.insert(1, "RunOrder", np.arange(1, n + 1))
+        frame.insert(2, "Block", block_values[permutation])
     return physical, coded
+
+
+def code_physical(physical: pd.DataFrame, factors: list[FactorSpec]) -> pd.DataFrame:
+    """Code les facteurs quantitatifs entre -1 (bas) et +1 (haut).
+
+    C'est exactement la conversion utilisée pour prédire. Les matrices de construction
+    (1/2/3 pour Taguchi, ±alpha pour un CCD) ne conviennent pas à l'ajustement. Les
+    facteurs catégoriels gardent leurs libellés.
+    """
+    coded = physical.copy()
+    for factor in factors:
+        if factor.kind == "categorical":
+            continue
+        low, high = float(factor.low), float(factor.high)
+        values = pd.to_numeric(coded[factor.name]).astype(float)
+        coded[factor.name] = (values - (low + high) / 2.0) / ((high - low) / 2.0)
+    return coded
 
 
 def map_coded_to_physical(coded: pd.DataFrame, factors: list[FactorSpec]) -> pd.DataFrame:
@@ -116,9 +143,11 @@ def map_coded_to_physical(coded: pd.DataFrame, factors: list[FactorSpec]) -> pd.
         unique_codes = sorted(pd.unique(values))
 
         if set(np.round(unique_codes, 12)).issubset({-1.0, 0.0, 1.0}):
-            midpoint = float(center)
-            half_range = (high - low) / 2.0
-            physical[factor.name] = midpoint + values.astype(float) * half_range
+            # Les essais bas et haut respectent toujours les bornes saisies, même si le
+            # centre n'est pas exactement au milieu.
+            physical[factor.name] = np.interp(
+                values.astype(float), [-1.0, 0.0, 1.0], [low, float(center), high]
+            )
         elif min(unique_codes) >= 1 and all(float(code).is_integer() for code in unique_codes):
             levels = factor.physical_levels(len(unique_codes))
             mapping = {code: levels[index] for index, code in enumerate(unique_codes)}
@@ -416,6 +445,12 @@ def replicate_design(result: DesignResult, replicates: int, seed: int = 2026) ->
         for column in result.design.columns
         if column not in {"StdOrder", "RunOrder", "Block"}
     ]
+    if not result.metadata.get("randomized", True):
+        result = DesignResult(
+            result.design.sort_values("StdOrder"),
+            result.coded_design.sort_values("StdOrder"),
+            result.metadata,
+        )
     physical_parts = []
     coded_parts = []
     for replicate in range(1, replicates + 1):
@@ -428,7 +463,11 @@ def replicate_design(result: DesignResult, replicates: int, seed: int = 2026) ->
     physical = pd.concat(physical_parts, ignore_index=True)
     coded = pd.concat(coded_parts, ignore_index=True)
     physical, coded = _randomize_and_annotate(
-        physical, coded, randomize=True, seed=seed, blocks=result.metadata.get("blocks", 1)
+        physical,
+        coded,
+        randomize=result.metadata.get("randomized", True),
+        seed=seed,
+        blocks=result.metadata.get("blocks", 1),
     )
     metadata = dict(result.metadata)
     metadata.update({"replicates": replicates, "runs": len(physical), "seed": seed})

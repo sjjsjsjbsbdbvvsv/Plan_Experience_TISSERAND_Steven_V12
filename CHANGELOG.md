@@ -1,5 +1,23 @@
 # Historique des évolutions
 
+## V12.2.0
+
+### Calculs corrigés
+
+- Blocs : les essais sont répartis pour que la différence entre blocs ne se confonde pas avec l'effet des facteurs, tirés au sort dans chaque bloc, et les blocs réalisés l'un après l'autre. La confusion restante est affichée.
+- Prévision et optimisation : fonctionnent avec un effet de bloc et avec un facteur catégoriel.
+- Taguchi, CCD rotatable et niveaux inégalement espacés : les prévisions utilisent le même codage que l'ajustement.
+- Les réglages bas et haut respectent toujours les bornes saisies, même si le centre est décalé.
+- Un facteur entier est optimisé sur des valeurs entières.
+- Criblage Hadamard : les points centraux sont acceptés.
+
+### Mesures protégées
+
+- Les mesures ne sont plus reprises d'un plan à l'autre, et leur effacement demande un accord.
+- L'import retrouve chaque essai par son numéro, lit les CSV français et refuse le fichier d'un autre plan.
+- Sauvegarde automatique : l'adresse de la page rouvre le projet, y compris sur un autre appareil.
+- Saisie d'un essai à la fois, adaptée au téléphone.
+
 ## V12.0.0 finale
 
 ### Ergonomie

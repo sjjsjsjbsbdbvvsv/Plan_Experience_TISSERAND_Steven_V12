@@ -133,7 +133,11 @@ def _candidate_space(
         deterministic = pd.DataFrame(deterministic_rows, columns=first.factors)
         candidates = pd.concat([deterministic, candidates], ignore_index=True).drop_duplicates()
 
-    return candidates[first.factors].reset_index(drop=True)
+    for factor in quantitative:
+        if first.factor_metadata.get(factor, {}).get("kind") == "integer":
+            candidates[factor] = candidates[factor].round()
+
+    return candidates[first.factors].drop_duplicates().reset_index(drop=True)
 
 
 def optimize_responses(

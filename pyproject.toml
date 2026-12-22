@@ -1,6 +1,6 @@
 [project]
 name = "plan-experience-tisserand-v12-final"
-version = "12.0.0"
+version = "12.2.0"
 description = "Application Streamlit guidée et experte de plans d'expériences industriels"
 requires-python = ">=3.10"
 
