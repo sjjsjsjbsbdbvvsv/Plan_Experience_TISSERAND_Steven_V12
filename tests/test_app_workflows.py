@@ -40,7 +40,7 @@ def fill(app):
 )
 def test_expert_plan_from_creation_to_optimization(plan, blocks):
     app = start()
-    app.radio[0].set_value("Mode expert").run()
+    app.sidebar.radio[0].set_value("Mode expert").run()
     app.selectbox(key="custom_plan_label").set_value(plan)
     app.selectbox(key="custom_taguchi").set_value("L16")
     app.selectbox(key="custom_hadamard").set_value(8 if plan == "Factoriel fractionnaire" else 16)
@@ -64,7 +64,7 @@ def test_hard_to_change_factor_is_grouped_and_analysed_with_its_own_error():
     table = app.session_state["factor_table"].copy()
     table.loc[table["Nom"] == "Température moule", "Difficile_à_changer"] = True
     app.session_state["factor_table"] = table
-    app.radio[0].set_value("Mode expert").run()
+    app.sidebar.radio[0].set_value("Mode expert").run()
     click(app, "Générer le plan personnalisé")
     design = app.session_state["experiment_data"]
     assert (design.groupby("WholePlot")["Température moule"].nunique() == 1).all()
@@ -111,3 +111,36 @@ def test_example_project_still_opens():
     app.run()
     assert not app.exception
     assert len(app.session_state["design_result"].design) == 16
+
+
+def test_advice_follows_the_answers_and_conclusions_are_written_in_plain_french():
+    app = start()
+    goal = next(item for item in app.radio if item.label == "Que cherchez-vous ?")
+    goal.set_value("regler").run()
+    assert not app.exception
+    # Quatre facteurs et 20 essais au maximum : le composite, qui en demande 29, ne tient pas.
+    assert app.session_state["advice"].best.title == "Plan sur mesure (D-optimal)"
+    budget = next(item for item in app.number_input if item.label.startswith("Combien d'essais"))
+    budget.set_value(30).run()
+    assert app.session_state["advice"].best.title == "Plan composite centré"
+    risky = next(item for item in app.checkbox if item.label.startswith("Pousser tous"))
+    risky.set_value(True).run()
+    assert app.session_state["advice"].best.title == "Box-Behnken"
+
+    choice = next(item for item in app.radio if item.label == "Plan")
+    other = app.session_state["advice"].alternatives[0][1]
+    choice.set_value(1).run()
+    click(app, "Générer cet autre plan")
+    assert not app.exception
+    assert len(app.session_state["experiment_data"]) == other.runs
+
+
+def test_guided_analysis_shows_the_conclusion():
+    app = start()
+    click(app, "Générer le plan recommandé")
+    fill(app)
+    click(app, "Analyser la réponse")
+    assert not app.exception
+    conclusion = app.session_state["conclusions"]["Masse pièce"]
+    assert conclusion.findings
+    assert any("Et maintenant" in item.value for item in app.info)

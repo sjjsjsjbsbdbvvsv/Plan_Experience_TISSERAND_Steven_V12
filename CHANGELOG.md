@@ -2,6 +2,13 @@
 
 ## V13.0.0a1 : moteur de calcul
 
+### Aide au choix et à la lecture
+
+- Le logiciel conseille un plan à partir de quelques questions : le but, le nombre d'essais, les risques, l'origine des résultats. Il donne la raison, les limites et jusqu'à deux autres possibilités.
+- Chaque analyse se termine par des conclusions en français : les réglages qui comptent, le niveau de confiance et l'étape suivante. Elles viennent de règles et fonctionnent hors connexion.
+- Un modèle trop chargé peut être réduit aux effets démontrés quand il prévoit mieux ainsi.
+- `doe/guidance.py` est remplacé par `doe/advisor.py`. L'ancienne copie `app_V12_1_hotfix.py`, qui en dépendait, est retirée ; elle reste dans la version V12.
+
 ### Nouveaux plans
 
 - Factoriel fractionnaire, Plackett-Burman, criblage définitif et repliement d'un plan.
@@ -18,6 +25,8 @@
 - Résultats de simulation : aucune valeur p, erreur de prévision et points de vérification.
 - Interactions : chaque paire de facteurs est classée « nette », « non visible » ou « impossible à dire avec ce plan », avec un graphique qui grise les paires sans interaction.
 - L'essai de confirmation est comparé à l'intervalle d'une moyenne d'autant d'essais.
+- Plus de fausse alerte de courbure quand le modèle contient déjà les carrés.
+- Un essai que le modèle suit forcément n'est plus signalé comme suspect.
 - Alerte quand le R² prédit montre que le modèle ne sait pas prévoir.
 - L'optimisation affine le meilleur réglage au lieu de s'arrêter au meilleur tirage.
 

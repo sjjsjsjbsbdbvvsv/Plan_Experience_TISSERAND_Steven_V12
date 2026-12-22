@@ -84,6 +84,24 @@ def _shared_part(own: np.ndarray, other: np.ndarray) -> float:
     return float(np.sum((basis.T @ own) ** 2)) / total if total > 1e-12 else 0.0
 
 
+def mains_mixed_with_pairs(result: DOEModelResult) -> bool:
+    """Vrai si une interaction peut se faire passer pour l'effet d'un facteur seul."""
+    categorical = set(result.categorical_factors)
+    names, data = result.original_to_internal, result.clean_internal
+
+    def columns(term: Term) -> np.ndarray:
+        values = np.asarray(dmatrix("0 + " + _term_formula(term, names, categorical), data))
+        return values - values.mean(axis=0)
+
+    varied = [factor for factor in result.factors if data[names[factor]].nunique() > 1]
+    return any(
+        _shared_part(columns((factor,)), columns(pair)) > 0.05
+        for pair in combinations(varied, 2)
+        for factor in varied
+        if factor not in pair
+    )
+
+
 def _with_pair(result: DOEModelResult, pair: Term) -> DOEModelResult:
     """Remet la paire et ses deux facteurs dans le modèle quand elle en a été retirée."""
     if pair in result.terms:

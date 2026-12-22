@@ -9,7 +9,10 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
+from doe.advisor import GOAL_QUESTIONS, PlanAdvice, PlanOption, StudyNeeds, advise_plan
 from doe.blocking import block_confounding
+from doe.conclusions import CAREFUL, RELIABLE, Conclusion, conclude
+from doe.confirmation import assess_confirmation
 from doe.designs import (
     DesignResult,
     FactorSpec,
@@ -22,8 +25,6 @@ from doe.designs import (
     taguchi_design,
 )
 from doe.diagnostics import DiagnosticResult, compute_diagnostics
-from doe.guidance import PlanRecommendation, recommend_plan
-from doe.confirmation import assess_confirmation
 from doe.interactions import CLEAR, analyze_interactions, interaction_table
 from doe.modeling import AnalysisConfig, DOEModelResult, fit_doe_model
 from doe.optimization import ResponseGoal, optimize_responses
@@ -39,7 +40,12 @@ from doe.plots import (
     response_surface,
 )
 from doe.reporting import build_pdf_report, dataframe_to_excel_bytes
-from doe.screening import alias_structure, definitive_screening, fractional_factorial, plackett_burman
+from doe.screening import (
+    alias_structure,
+    definitive_screening,
+    fractional_factorial,
+    plackett_burman,
+)
 from doe.splitplot import split_plot_design
 from doe.storage import (
     OBSERVATION_COLUMN,
@@ -130,11 +136,16 @@ def initialize_state() -> None:
         "experiment_data": pd.DataFrame(),
         "models": {},
         "diagnostics": {},
+        "conclusions": {},
         "analysis_units": {},
         "project_name": "Optimisation procédé",
         "ui_mode": "Parcours guidé",
-        "study_goal": "Comprendre les effets",
+        "study_goal": "comprendre",
         "maximum_runs": 20,
+        "extremes_risky": False,
+        "simulation": False,
+        "smallest_effect": None,
+        "usual_variation": None,
         "optimization_results": None,
         "confirmation_results": {},
         "last_plan_choice": {},
@@ -379,6 +390,7 @@ def measurement_count() -> int:
 def reset_analysis() -> None:
     st.session_state.models = {}
     st.session_state.diagnostics = {}
+    st.session_state.conclusions = {}
     st.session_state.optimization_results = None
     st.session_state.confirmation_results = {}
 
@@ -394,11 +406,11 @@ def activate_design(result: DesignResult, validation: DesignValidation, source: 
     autosave()
 
 
-_SCREENING_PLANS = {"screening_hadamard", "fractional_factorial", "plackett_burman"}
+_SCREENING_PLANS = {"factorial_full", "screening_hadamard", "fractional_factorial", "plackett_burman"}
 
 
 def validation_for_plan(result: DesignResult) -> DesignValidation:
-    rsm = result.metadata.get("plan_type") in {"ccd", "box_behnken", "definitive_screening"}
+    rsm = result.metadata.get("plan_type") in {"ccd", "box_behnken", "definitive_screening", "d_optimal"}
     coded = result.coded_design
     if result.metadata.get("plan_type") in _SCREENING_PLANS and result.metadata.get("center_points"):
         # Les points centraux s'ajoutent à la table : l'équilibre se juge sur les sommets.
@@ -422,45 +434,104 @@ def analysis_frame(use_coded: bool) -> pd.DataFrame:
     return base
 
 
-def automatic_model_summary(result: DOEModelResult, diagnostic: DiagnosticResult, alpha: float) -> list[str]:
-    messages: list[str] = []
-    coefficients = result.coefficients.copy()
-    valid_p = coefficients["p"].notna() if "p" in coefficients else pd.Series(False, index=coefficients.index)
-    significant = coefficients[
-        (coefficients["Terme"] != "Intercept") & valid_p & (coefficients["p"] <= alpha)
-    ].copy()
+def ask_and_advise(factors: list[FactorSpec]) -> PlanAdvice:
+    """Pose les questions simples et renvoie le plan conseillé."""
+    st.markdown("### Quel plan me faut-il ?")
+    state = st.session_state
+    left, right = st.columns([2, 1])
+    # Les mélanges n'ont pas encore leur écran de saisie ni d'analyse.
+    goals = [goal for goal in GOAL_QUESTIONS if goal != "formule"]
+    state.study_goal = left.radio(
+        "Que cherchez-vous ?",
+        goals,
+        index=goals.index(state.study_goal) if state.study_goal in goals else 0,
+        format_func=GOAL_QUESTIONS.get,
+    )
+    state.maximum_runs = int(
+        right.number_input(
+            "Combien d'essais au maximum ?",
+            min_value=4,
+            max_value=10000,
+            value=int(state.maximum_runs),
+            step=1,
+        )
+    )
+    state.extremes_risky = left.checkbox(
+        "Pousser tous les réglages à l'extrême en même temps est risqué", value=state.extremes_risky
+    )
+    state.simulation = left.checkbox(
+        "Les résultats viennent d'une simulation (Moldflow, Creo...)", value=state.simulation
+    )
+    with st.expander("Je connais la variation normale de mes mesures (facultatif)"):
+        state.usual_variation = st.number_input(
+            "Écart-type de mesures refaites au même réglage",
+            min_value=0.0,
+            value=state.usual_variation,
+            format="%g",
+        )
+        state.smallest_effect = st.number_input(
+            "Plus petit effet intéressant à voir, dans l'unité de la mesure",
+            min_value=0.0,
+            value=state.smallest_effect,
+            format="%g",
+        )
+    needs = StudyNeeds(
+        goal=state.study_goal,
+        maximum_runs=state.maximum_runs,
+        extremes_risky=state.extremes_risky,
+        simulation=state.simulation,
+        smallest_effect=state.smallest_effect or None,
+        usual_variation=state.usual_variation or None,
+    )
+    # Construire les plans prend une fraction de seconde : on ne recommence que si une réponse change.
+    question = repr((factors, needs))
+    if state.get("advice_question") != question:
+        state.advice = advise_plan(factors, needs)
+        state.advice_question = question
+    return state.advice
 
-    if result.model.df_resid <= 0:
-        messages.append(
-            "Le modèle reproduit les essais, mais l'erreur expérimentale n'est pas estimable. "
-            "Ajoutez des répétitions ou retirez des termes avant de conclure sur la significativité."
-        )
-    elif significant.empty:
-        messages.append(
-            "Aucun terme n'est significatif au seuil choisi. Vérifiez l'amplitude des niveaux, la répétabilité et le nombre d'essais."
-        )
-    else:
-        top = significant.reindex(significant["t"].abs().sort_values(ascending=False).index)
-        labels = ", ".join(top["Terme"].head(5).astype(str))
-        messages.append(f"Facteurs ou interactions les plus influents : {labels}.")
-        interactions = top[top["Terme"].str.contains(":", regex=False)]
-        if not interactions.empty:
-            messages.append(
-                "Une interaction est significative : interprétez ensemble les facteurs concernés et consultez le diagramme des interactions."
-            )
 
-    r2_pred = result.fit_statistics.get("R2_predit", np.nan)
-    r2_adj = result.fit_statistics.get("R2_ajuste", np.nan)
-    if np.isfinite(r2_pred) and np.isfinite(r2_adj) and r2_adj - r2_pred > 0.20:
-        messages.append(
-            "L'écart entre R² ajusté et R² prédit est important : la capacité de prédiction est plus faible que l'ajustement aux essais."
+def show_advice(advice: PlanAdvice) -> PlanOption:
+    """Affiche le plan conseillé et les autres possibilités, et renvoie celui qui est choisi."""
+    options = [("Plan conseillé", advice.best), *advice.alternatives]
+    position = 0
+    if len(options) > 1:
+        position = st.radio(
+            "Plan",
+            range(len(options)),
+            format_func=lambda index: (
+                f"{options[index][0]} : {options[index][1].title}, {options[index][1].runs} essais"
+            ),
+            key=f"advice_choice_{abs(hash(st.session_state.advice_question))}",
         )
-    if result.curvature.get("available") and result.curvature.get("p", 1.0) <= alpha:
-        messages.append(
-            "Une courbure est détectée. Un modèle quadratique ou un plan de surface de réponse est recommandé avant l'optimisation."
-        )
-    messages.extend(diagnostic.messages)
-    return list(dict.fromkeys(messages))
+    option = options[position][1]
+    st.markdown(
+        f'''<div class="doe-card"><h4>{html.escape(option.title)}</h4>
+        <b>{option.runs} essais</b><br>
+        <span class="doe-help">{html.escape(option.reason)}</span></div>''',
+        unsafe_allow_html=True,
+    )
+    st.markdown("**Ce plan montrera :** " + ", ".join(option.learns) + ".")
+    for limit in option.limits:
+        st.warning(limit)
+    if option is advice.best:
+        for note in advice.notes:
+            st.caption(note)
+    return option
+
+
+def response_unit(response: str) -> str:
+    rows = st.session_state.response_table
+    match = rows.loc[rows["Réponse"] == response, "Unité"] if "Réponse" in rows else []
+    return str(match.iloc[0] or "") if len(match) else ""
+
+
+def show_conclusion(conclusion: Conclusion) -> None:
+    text = f"**{conclusion.confidence}.** " + " ".join(conclusion.confidence_reasons)
+    {RELIABLE: st.success, CAREFUL: st.warning}.get(conclusion.confidence, st.error)(text)
+    for sentence in conclusion.sentences():
+        st.markdown(f"- {sentence}")
+    st.info(f"**Et maintenant ?** {conclusion.next_step}")
 
 
 def project_json_bytes() -> bytes:
@@ -537,7 +608,10 @@ def load_project_json(uploaded: Any) -> None:
     design = pd.DataFrame(payload.get("experiment_data", []))
     coded = pd.DataFrame(payload.get("coded_design", []))
     metadata = payload.get("metadata", {})
-    st.session_state.study_goal = payload.get("study_goal", st.session_state.study_goal)
+    saved_goal = str(payload.get("study_goal", st.session_state.study_goal))
+    # Les projets de la V12 utilisaient d'autres libellés.
+    saved_goal = {"Optimiser": "regler", "Robustesse": "robustesse"}.get(saved_goal, saved_goal)
+    st.session_state.study_goal = saved_goal if saved_goal in GOAL_QUESTIONS else "comprendre"
     st.session_state.maximum_runs = int(payload.get("maximum_runs", st.session_state.maximum_runs))
     protocol = payload.get("protocol", {})
     st.session_state.stabilization_minutes = int(protocol.get("stabilization_minutes", st.session_state.stabilization_minutes))
@@ -879,7 +953,7 @@ with configuration_tab:
         st.success("Facteurs et réponses enregistrés. Vous pouvez maintenant générer le plan.")
         st.rerun()
 
-    recommendation: PlanRecommendation | None = None
+    advice: PlanAdvice | None = None
     try:
         current_factors = factor_specs_from_table(st.session_state.factor_table)
         ignored = ignored_centers(st.session_state.factor_table, current_factors)
@@ -888,72 +962,31 @@ with configuration_tab:
                 "Centre hors des valeurs Bas et Haut pour : " + ", ".join(ignored)
                 + ". Le milieu de la plage est utilisé à la place."
             )
-        choice_cols = st.columns([2, 1])
-        st.session_state.study_goal = choice_cols[0].selectbox(
-            "But principal de l'étude",
-            ["Comprendre les effets", "Cribler les facteurs", "Optimiser", "Robustesse"],
-            index=["Comprendre les effets", "Cribler les facteurs", "Optimiser", "Robustesse"].index(
-                st.session_state.study_goal
-            ),
-        )
-        st.session_state.maximum_runs = int(
-            choice_cols[1].number_input(
-                "Nombre maximal d'essais",
-                min_value=4,
-                max_value=10000,
-                value=int(st.session_state.maximum_runs),
-                step=1,
-            )
-        )
-        recommendation = recommend_plan(
-            current_factors,
-            objective=st.session_state.study_goal,
-            maximum_runs=st.session_state.maximum_runs,
-        )
-        st.markdown(
-            f'''<div class="doe-card"><h4>Plan recommandé : {recommendation.plan_label}</h4>
-            <b>{recommendation.runs} essais estimés</b><br>
-            <span class="doe-help">{recommendation.reason}</span></div>''',
-            unsafe_allow_html=True,
-        )
-        for warning in recommendation.warnings:
-            st.warning(warning)
+        advice = ask_and_advise(current_factors)
     except Exception as exc:
-        current_factors = []
-        st.error(f"La recommandation ne peut pas être calculée : {exc}")
+        st.error(f"Aucun plan ne peut être conseillé : {exc}")
 
-    guided_seed = 2026
-    if recommendation is not None and st.button(
-        "Générer le plan recommandé",
-        type="primary",
-        width="stretch",
-        disabled=not replace_allowed,
-    ):
-        try:
-            settings = recommendation.settings
-            result = create_design(
-                recommendation.plan_label,
-                current_factors,
-                randomize=True,
-                seed=guided_seed,
-                blocks=1,
-                center_points=int(settings.get("center_points", 0)),
-                taguchi_name=str(settings.get("taguchi_name", "L8")),
-                hadamard_runs=int(settings.get("hadamard_runs", max(4, recommendation.runs))),
-                alpha_mode=str(settings.get("alpha_mode", "Face centrée")),
-                replicates=int(settings.get("replicates", 1)),
-            )
+    if advice is not None:
+        chosen = show_advice(advice)
+        if st.button(
+            "Générer le plan recommandé" if chosen is advice.best else "Générer cet autre plan",
+            type="primary",
+            width="stretch",
+            disabled=not replace_allowed,
+        ):
+            result = chosen.design
             validation = validation_for_plan(result)
-            if not validation.is_valid:
-                raise ValueError("; ".join(validation.errors))
-            activate_design(
-                result,
-                validation,
-                {"source": "recommandation", "objective": st.session_state.study_goal},
-            )
-            st.success(f"Plan créé et contrôlé : {len(result.design)} essais.")
-        except Exception as exc:
-            st.error(f"Création impossible : {exc}")
+            if validation.is_valid:
+                result.metadata["plan_id"] = new_token()
+                result.metadata["simulation"] = st.session_state.simulation
+                activate_design(
+                    result,
+                    validation,
+                    {"source": "recommandation", "objective": st.session_state.study_goal},
+                )
+                st.success(f"Plan créé et contrôlé : {len(result.design)} essais.")
+            else:
+                st.error("Création impossible : " + "; ".join(validation.errors))
 
     expert_expanded = st.session_state.ui_mode == "Mode expert"
     with st.expander("Options avancées de création du plan", expanded=expert_expanded):
@@ -1198,6 +1231,10 @@ with analysis_tab:
             plan_type = st.session_state.design_result.metadata.get("plan_type")
             guided_interactions = plan_type not in {"screening_hadamard", "plackett_burman", "definitive_screening", "taguchi"}
             guided_quadratic = plan_type in {"ccd", "box_behnken"}
+            planned_model = st.session_state.design_result.metadata.get("model")
+            if planned_model:
+                guided_interactions = bool(planned_model["include_interactions"])
+                guided_quadratic = bool(planned_model["include_quadratic"])
 
             with st.expander(
                 "Options avancées du modèle",
@@ -1251,6 +1288,7 @@ with analysis_tab:
                             include_interactions=include_interactions,
                             include_quadratic=include_quadratic,
                             alpha=float(alpha_value),
+                            deterministic=bool(design_metadata.get("simulation")),
                             hard_factors=design_metadata.get("hard_factors", []),
                             whole_plot_column="WholePlot" if design_metadata.get("split_plot") else None,
                             block_column=None if block_value == "Aucun" else block_value,
@@ -1261,6 +1299,9 @@ with analysis_tab:
                     diagnostic_result = compute_diagnostics(model_result, alpha=float(alpha_value))
                     st.session_state.models[selected_response] = model_result
                     st.session_state.diagnostics[selected_response] = diagnostic_result
+                    st.session_state.conclusions[selected_response] = conclude(
+                        model_result, diagnostic_result, unit=response_unit(selected_response)
+                    )
                     st.session_state.analysis_units[selected_response] = "codées" if use_coded else "physiques"
                     st.session_state.optimization_results = None
                     st.success("Analyse calculée.")
@@ -1293,12 +1334,21 @@ with analysis_tab:
 
                 with overview_tab:
                     st.markdown("### Conclusion automatique")
-                    messages = automatic_model_summary(result, diagnostic, float(alpha_value))
-                    for message in messages[:6]:
-                        if "saturé" in message.lower() or "indisponible" in message.lower():
-                            st.warning(message)
-                        else:
-                            st.info(message)
+                    conclusion = st.session_state.conclusions[selected_response]
+                    show_conclusion(conclusion)
+                    if conclusion.simplified is not None and st.button(
+                        "Garder seulement les effets démontrés",
+                        help="Le modèle simplifié prévoit mieux de nouveaux essais.",
+                    ):
+                        simpler = conclusion.simplified
+                        simpler_diagnostic = compute_diagnostics(simpler, alpha=float(alpha_value))
+                        st.session_state.models[selected_response] = simpler
+                        st.session_state.diagnostics[selected_response] = simpler_diagnostic
+                        st.session_state.conclusions[selected_response] = conclude(
+                            simpler, simpler_diagnostic, unit=response_unit(selected_response)
+                        )
+                        st.session_state.optimization_results = None
+                        st.rerun()
 
                     physical_data = st.session_state.experiment_data.copy()
                     physical_data[selected_response] = pd.to_numeric(
@@ -1764,7 +1814,11 @@ with report_tab:
             models=models,
             diagnostics=diagnostics,
             design_metadata=st.session_state.design_result.metadata,
-            recommendations=general_recommendations,
+            recommendations=[
+                f"{response} : {conclusion.confidence}. " + " ".join(conclusion.sentences())
+                for response, conclusion in st.session_state.conclusions.items()
+            ]
+            + general_recommendations,
             optimization=st.session_state.optimization_results
             if isinstance(st.session_state.optimization_results, pd.DataFrame)
             else None,

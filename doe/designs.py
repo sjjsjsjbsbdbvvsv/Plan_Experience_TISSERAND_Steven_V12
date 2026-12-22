@@ -169,6 +169,7 @@ def map_coded_to_physical(coded: pd.DataFrame, factors: list[FactorSpec]) -> pd.
 def full_factorial(
     factors: list[FactorSpec],
     *,
+    center_points: int = 0,
     randomize: bool = True,
     seed: int = 2026,
     blocks: int = 1,
@@ -188,6 +189,15 @@ def full_factorial(
             mapping = dict(zip(values, encoded))
         coded[factor.name] = physical[factor.name].map(mapping)
 
+    if center_points > 0:
+        if any(factor.kind == "categorical" for factor in factors) or any(
+            len(values) != 2 for values in levels
+        ):
+            raise ValueError("Les points centraux nécessitent des facteurs quantitatifs à deux niveaux.")
+        center = pd.DataFrame(0.0, index=range(center_points), columns=names)
+        coded = pd.concat([coded.astype(float), center], ignore_index=True)
+        physical = map_coded_to_physical(coded, factors)
+
     physical, coded = _randomize_and_annotate(
         physical, coded, randomize=randomize, seed=seed, blocks=blocks
     )
@@ -198,6 +208,7 @@ def full_factorial(
             "plan_type": "factorial_full",
             "name": "Plan factoriel complet",
             "runs": len(physical),
+            "center_points": center_points,
             "randomized": randomize,
             "seed": seed,
             "blocks": blocks,

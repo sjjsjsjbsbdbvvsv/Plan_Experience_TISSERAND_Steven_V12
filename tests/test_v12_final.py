@@ -1,13 +1,17 @@
 import numpy as np
 import pandas as pd
 
+from doe.advisor import StudyNeeds, advise_plan
 from doe.confirmation import assess_confirmation
 from doe.designs import FactorSpec
 from doe.diagnostics import compute_diagnostics
-from doe.guidance import recommend_plan
 from doe.modeling import AnalysisConfig, fit_doe_model
 from doe.optimization import ResponseGoal, optimize_responses
-from doe.plots import observed_vs_predicted, pareto_standardized_effects, residuals_four_in_one
+from doe.plots import (
+    observed_vs_predicted,
+    pareto_standardized_effects,
+    residuals_four_in_one,
+)
 
 
 def four_factor_specs():
@@ -20,11 +24,9 @@ def four_factor_specs():
 
 
 def test_guided_recommendation_for_four_two_level_factors():
-    recommendation = recommend_plan(
-        four_factor_specs(), objective="Comprendre les effets", maximum_runs=20
-    )
-    assert recommendation.plan_label == "Factoriel complet"
-    assert recommendation.runs == 16
+    advice = advise_plan(four_factor_specs(), StudyNeeds("comprendre", maximum_runs=20))
+    assert advice.best.title == "Plan factoriel complet"
+    assert advice.best.runs == 19
 
 
 def test_saturated_model_masks_invalid_statistics():

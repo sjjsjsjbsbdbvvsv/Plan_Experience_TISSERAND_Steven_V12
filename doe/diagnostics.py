@@ -173,6 +173,9 @@ def compute_diagnostics(result: DOEModelResult, alpha: float = 0.05) -> Diagnost
         cooks = np.full(n, np.nan)
         dffits = np.full(n, np.nan)
 
+    # Un essai que le modèle suit forcément n'a pas de résidu : 0 divisé par 0 ne veut rien dire.
+    standardized[leverage > 1 - 1e-8] = np.nan
+
     influence_table = pd.DataFrame(
         {
             "Observation": np.arange(1, n + 1),

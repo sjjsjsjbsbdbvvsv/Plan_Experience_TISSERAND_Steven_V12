@@ -1,5 +1,7 @@
 """Moteur DOE de l'application Plan d'Expérience TISSERAND V13."""
 
+from .advisor import PlanAdvice, PlanOption, StudyNeeds, advise_plan
+from .conclusions import Conclusion, conclude
 from .confirmation import ConfirmationAssessment, assess_confirmation
 from .designs import (
     DesignResult,
@@ -13,7 +15,6 @@ from .designs import (
     taguchi_design,
 )
 from .diagnostics import DiagnosticResult, compute_diagnostics
-from .guidance import PlanRecommendation, recommend_plan
 from .interactions import InteractionPair, analyze_interactions, interaction_table
 from .lenth import LenthResult, lenth_analysis
 from .mixture import mixture_design
@@ -41,6 +42,7 @@ from .validation import DesignValidation, validate_design
 
 __all__ = [
     "AnalysisConfig",
+    "Conclusion",
     "ConfirmationAssessment",
     "DOEModelResult",
     "DesignResult",
@@ -50,8 +52,11 @@ __all__ = [
     "InteractionPair",
     "LenthResult",
     "LinearConstraint",
-    "PlanRecommendation",
+    "PlanAdvice",
+    "PlanOption",
     "ResponseGoal",
+    "StudyNeeds",
+    "advise_plan",
     "alias_structure",
     "analyze_interactions",
     "assess_confirmation",
@@ -59,6 +64,7 @@ __all__ = [
     "box_cox",
     "central_composite_design",
     "compute_diagnostics",
+    "conclude",
     "d_optimal_design",
     "definitive_screening",
     "detectable_effect",
@@ -72,7 +78,6 @@ __all__ = [
     "mixture_design",
     "optimize_responses",
     "plackett_burman",
-    "recommend_plan",
     "replicate_design",
     "replicates_needed",
     "response_table",

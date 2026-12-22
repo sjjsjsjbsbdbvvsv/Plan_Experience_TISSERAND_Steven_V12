@@ -778,6 +778,9 @@ def fit_doe_model(
     ]
     lack_of_fit = _lack_of_fit_table(model, internal, replicate_columns, "Y")
     curvature = _curvature_test(internal, quantitative_internal, "Y")
+    if has_square:
+        # Le modèle contient déjà la courbure : la signaler comme un manque serait faux.
+        curvature = {**curvature, "available": False}
     if CURVATURE_LABEL in labels:
         line = coefficients[coefficients["Terme"] == CURVATURE_LABEL].iloc[0]
         curvature = {

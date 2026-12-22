@@ -1,0 +1,314 @@
+"""Conclusions en français, écrites par des règles à partir des seuls résultats calculés."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field, replace
+
+import numpy as np
+import pandas as pd
+
+from .diagnostics import DiagnosticResult
+from .interactions import (
+    CLEAR,
+    UNKNOWN,
+    InteractionPair,
+    analyze_interactions,
+    mains_mixed_with_pairs,
+)
+from .modeling import DOEModelResult, Term, _plain_term, _term_p_values, fit_doe_model
+
+RELIABLE = "Fiable"
+CAREFUL = "À prendre avec prudence"
+UNUSABLE = "Pas de conclusion possible"
+
+
+@dataclass(slots=True)
+class Conclusion:
+    """Ce que l'utilisateur doit retenir, dans l'ordre de lecture."""
+
+    confidence: str
+    confidence_reasons: list[str]
+    findings: list[str]
+    not_seen: list[str]
+    interactions: list[str]
+    next_step: str
+    ranking: list[str] = field(default_factory=list)
+    simplified: DOEModelResult | None = None
+
+    def sentences(self) -> list[str]:
+        hidden = (
+            [f"Aucun effet visible pour : {', '.join(self.not_seen)}. Cela ne prouve pas qu'il n'y en a aucun."]
+            if self.not_seen
+            else []
+        )
+        return [*self.findings, *self.interactions, *hidden]
+
+
+def french_number(value: float, digits: int = 3) -> str:
+    if value != 0 and (abs(value) >= 10**digits or abs(value) < 1e-3):
+        text = f"{value:.0f}" if abs(value) >= 1 else f"{value:.1e}"
+    else:
+        text = f"{value:.{digits}g}"
+    return text.replace(".", ",").replace("-", "−")
+
+
+def _with_unit(text: str, unit: str) -> str:
+    return f"{text} {unit}".strip()
+
+
+def _visible_terms(result: DOEModelResult) -> set[Term] | None:
+    """Termes démontrés, ou ``None`` si les essais ne permettent pas d'en juger."""
+    if result.config.deterministic:
+        error = result.fit_statistics["Erreur_prevision"]
+        if not np.isfinite(error):
+            return None
+        effects = result.coefficients.set_index("Terme")["Effet_2xCoef"].abs()
+        return {
+            term
+            for term in result.terms
+            if effects[[n for n in effects.index if _same_term(n, term)]].max() > 2 * error
+        }
+    if result.lenth is not None:
+        strict = set(result.lenth.effects.query("Tres_probable")["Terme"])
+        return {
+            term
+            for term in result.terms
+            if result.lenth.is_significant(":".join(_plain_term(term)))
+            and (len(term) == 1 or ":".join(_plain_term(term)) in strict)
+        }
+    if not result.fit_statistics["Tests_valides"]:
+        return None
+    # Un plan teste souvent dix interactions à la fois : au même seuil, le hasard en montrerait une
+    # presque une fois sur deux. On partage donc le risque entre elles.
+    alpha = result.config.alpha
+    shared = alpha / max(1, sum(len(term) > 1 for term in result.terms))
+    return {
+        term
+        for term, p in _term_p_values(result).items()
+        if p <= (alpha if len(term) == 1 else shared)
+    }
+
+
+def _same_term(label: str, term: Term) -> bool:
+    """Compare ``Matière[PP]:A`` au terme (Matière, A), sans tenir compte du niveau."""
+    pieces = [piece.split("[")[0] for piece in label.split(":")]
+    return pieces == _plain_term(term)
+
+
+def _mean_change(result: DOEModelResult, factor: str) -> tuple[float, object, object]:
+    """Écart de réponse quand un facteur traverse sa plage, les autres restant au milieu."""
+    middle: dict[str, object] = {}
+    for name in result.factors:
+        if name in result.categorical_factors:
+            middle[name] = result.clean_original[name].mode().iloc[0]
+        else:
+            low, high = result.physical_domain(name)
+            middle[name] = (float(low) + float(high)) / 2
+    if factor in result.categorical_factors:
+        levels = sorted(result.clean_original[factor].unique().tolist(), key=str)
+    else:
+        levels = [float(value) for value in result.physical_domain(factor)]
+    frame = pd.DataFrame([{**middle, factor: level} for level in levels])
+    means = result.predict_physical(frame)["mean"].to_numpy()
+    if factor in result.categorical_factors:
+        first, last = int(means.argmin()), int(means.argmax())
+        return float(means[last] - means[first]), levels[first], levels[last]
+    return float(means[-1] - means[0]), levels[0], levels[-1]
+
+
+def _describe(
+    result: DOEModelResult,
+    factor: str,
+    visible: set[Term],
+    unit: str,
+    factor_unit: str,
+    strongest: float,
+) -> str:
+    change, start, end = _mean_change(result, factor)
+    # Un effet démontré peut rester négligeable en atelier : on le dit.
+    counts = "compte" if abs(change) >= 0.15 * strongest else "a un effet faible"
+    size = _with_unit(french_number(abs(change)), unit)
+    if factor in result.categorical_factors:
+        return f"{factor} {counts} : {result.response} est plus élevé de {size} avec {end} qu'avec {start}."
+    move = f"de {french_number(start, 4)} à {_with_unit(french_number(end, 4), factor_unit)}"
+    curved = (factor, factor) in visible
+    crossed = any(factor in term and len(set(term)) > 1 for term in visible)
+    if (factor,) not in visible and (curved or crossed):
+        text = f"{factor} compte, mais pas de façon régulière"
+        return text + (
+            " : la réponse suit une courbe sur sa plage."
+            if curved
+            else " : son effet dépend d'un autre réglage."
+        )
+    verb = "augmente" if change > 0 else "diminue"
+    text = f"{factor} {counts} : passer {move} {verb} {result.response} de {size} en moyenne"
+    if curved:
+        text += ", en suivant une courbe"
+    return text + "."
+
+
+def conclude(
+    result: DOEModelResult,
+    diagnostic: DiagnosticResult,
+    *,
+    unit: str = "",
+    interactions: list[InteractionPair] | None = None,
+) -> Conclusion:
+    """Résume une analyse : ce qui compte, la confiance à lui accorder et l'étape suivante."""
+    if result.config.mixture_factors:
+        raise ValueError("Les conclusions automatiques ne couvrent pas encore les mélanges.")
+    if interactions is None:
+        interactions = analyze_interactions(result) if len(result.factors) > 1 else []
+    visible = _visible_terms(result)
+    if visible is None:
+        return Conclusion(
+            UNUSABLE,
+            ["Il y a autant d'inconnues que d'essais : rien ne permet de séparer un effet du hasard."],
+            [],
+            [],
+            [],
+            "Refaites les mêmes essais une seconde fois, dans un nouvel ordre tiré au sort.",
+        )
+
+    # Une paire remise dans le modèle compte aussi si elle est démontrée, jamais si elle est confondue.
+    unclear = {(a.first, a.second) for a in interactions if a.status == UNKNOWN}
+    visible = {term for term in visible if term not in unclear}
+    tested = max(1, len(interactions) - len(unclear))
+    visible |= {
+        (a.first, a.second)
+        for a in interactions
+        if a.status == CLEAR and a.p <= result.config.alpha / tested
+    }
+    active = [factor for factor in result.factors if any(factor in term for term in visible)]
+    active.sort(key=lambda factor: -abs(_mean_change(result, factor)[0]))
+    strongest = max((abs(_mean_change(result, factor)[0]) for factor in active), default=0.0)
+    findings = [
+        _describe(
+            result,
+            factor,
+            visible,
+            unit,
+            str(result.factor_metadata.get(factor, {}).get("unit") or ""),
+            strongest,
+        )
+        for factor in active
+    ]
+    clear, hinted = [], set()
+    for answer in interactions:
+        pair = (answer.first, answer.second)
+        if answer.status == CLEAR and pair in visible:
+            clear.append(answer.message)
+        elif answer.status == CLEAR:
+            hinted.update(pair)
+            clear.append(f"Piste à confirmer : {answer.first} et {answer.second} semblent interagir.")
+    not_seen = [name for name in result.factors if name not in active and name not in hinted]
+
+    simplified = _simplified(result, visible)
+    reasons, stop = _doubts(result, diagnostic, bool(active), simplified is not None)
+    if active and mains_mixed_with_pairs(result):
+        reasons.append(
+            "Ce plan suppose que les facteurs n'interagissent pas : une forte interaction peut imiter "
+            "l'effet d'un réglage."
+        )
+    if stop:
+        confidence = UNUSABLE
+    elif reasons:
+        confidence = CAREFUL
+    else:
+        confidence = RELIABLE
+        reasons = ["Le modèle décrit bien les essais et prévoit bien ceux qu'on lui cache."]
+    if not active:
+        findings = ["Aucun réglage n'a d'effet démontré sur les essais réalisés."]
+    return Conclusion(
+        confidence,
+        reasons,
+        findings,
+        not_seen if active else [],
+        clear,
+        _next_step(result, active, bool(unclear), _is_curved(result), stop, simplified is None),
+        active,
+        simplified,
+    )
+
+
+def _simplified(result: DOEModelResult, visible: set[Term]) -> DOEModelResult | None:
+    """Modèle limité aux effets démontrés, s'il prévoit mieux que le modèle complet."""
+    mains = {(name,) for term in visible for name in term}
+    kept = [*mains, *(term for term in visible if len(term) > 1)]
+    if not visible or len(kept) >= len(result.terms):
+        return None
+    smaller = fit_doe_model(
+        result.clean_original,
+        response=result.response,
+        factors=result.factors,
+        categorical_factors=result.categorical_factors,
+        config=replace(result.config, terms=kept),
+        model_units=result.model_units,
+        factor_metadata=result.factor_metadata,
+    )
+    before, after = (item.fit_statistics["R2_predit"] for item in (result, smaller))
+    return smaller if np.isfinite(after) and after > 0 and not after <= before else None
+
+
+def _is_curved(result: DOEModelResult) -> bool:
+    curvature = result.curvature
+    return bool(curvature.get("available") and curvature.get("p", 1.0) <= result.config.alpha)
+
+
+def _doubts(
+    result: DOEModelResult, diagnostic: DiagnosticResult, any_effect: bool, simpler: bool
+) -> tuple[list[str], bool]:
+    statistics = result.fit_statistics
+    predicted, adjusted = statistics["R2_predit"], statistics["R2_ajuste"]
+    reasons = []
+    if not any_effect:
+        return ["Les écarts mesurés restent dans la variation normale des mesures."], True
+    if result.lenth is not None:
+        reasons.append("Sans essai répété, l'erreur est seulement estimée à partir des petits effets.")
+    if np.isfinite(predicted) and simpler and (predicted < 0 or adjusted - predicted > 0.2):
+        reasons.append(
+            "Le modèle contient trop de termes pour bien prévoir. Limité aux effets démontrés, il "
+            "prévoit mieux : utilisez cette version pour chercher un réglage."
+        )
+    elif np.isfinite(predicted) and predicted < 0:
+        reasons.append("Le modèle prévoit moins bien que la simple moyenne : n'utilisez pas ses prévisions.")
+    elif np.isfinite(predicted) and adjusted - predicted > 0.2:
+        reasons.append("Le modèle colle aux essais mais prévoit nettement moins bien.")
+    if _is_curved(result):
+        reasons.append("La réponse est courbe entre les extrêmes : le modèle se trompe au milieu des plages.")
+    table = result.lack_of_fit
+    lack = table.loc[table["Source"] == "Manque d'ajustement", "p"].dropna()
+    if not lack.empty and lack.iloc[0] <= result.config.alpha:
+        reasons.append("Il manque un effet dans le modèle : il ne suit pas assez bien les mesures.")
+    if diagnostic.available and "Alerte_residu" in diagnostic.influence:
+        suspects = diagnostic.influence.loc[diagnostic.influence["Alerte_residu"], "Observation"]
+        # Un essai sur vingt dépasse ce repère par hasard : on ne signale que ce qui sort de l'ordinaire.
+        if len(suspects) > max(1, 0.1 * statistics["N"]):
+            reasons.append(f"{len(suspects)} essais s'écartent du modèle : vérifiez leurs mesures.")
+    return reasons, False
+
+
+def _next_step(
+    result: DOEModelResult,
+    active: list[str],
+    unclear: bool,
+    curved: bool,
+    stop: bool,
+    only_model: bool,
+) -> str:
+    predicted = result.fit_statistics["R2_predit"]
+    if not stop and only_model and np.isfinite(predicted) and predicted < 0:
+        return "Répétez les essais pour vérifier ces effets avant de chercher un réglage."
+    if stop:
+        return (
+            "Élargissez les plages si la machine le permet, ou répétez les essais. Vérifiez aussi que la "
+            "mesure est assez précise."
+        )
+    names = ", ".join(active)
+    if curved:
+        return f"Complétez l'étude par un plan composite sur : {names}. Il localisera le meilleur réglage."
+    if unclear and len(active) > 1:
+        return f"Lancez un second plan, plus petit, sur : {names}. Il dira si ces réglages interagissent."
+    if result.config.deterministic:
+        return "Cherchez le meilleur réglage, puis vérifiez-le par quelques calculs en dehors du plan."
+    return "Cherchez le meilleur réglage, puis confirmez-le par trois essais."

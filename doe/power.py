@@ -6,7 +6,7 @@ import numpy as np
 from scipy import optimize, stats
 
 
-def _power(effect: float, sigma: float, corner_runs: int, error_df: int, alpha: float) -> float:
+def _power(effect: float, sigma: float, corner_runs: float, error_df: int, alpha: float) -> float:
     if error_df < 1:
         return float("nan")
     noncentrality = corner_runs * effect**2 / (4 * sigma**2)
@@ -92,12 +92,22 @@ def detectable_effect(
     degrees = _error_df(base_runs, replicates, center_points, model_terms)
     if degrees < 1:
         return float("nan")
-    runs = base_runs * replicates
+    return sigma * detectable_ratio(base_runs * replicates, degrees, power=power, alpha=alpha)
+
+
+def detectable_ratio(
+    effective_runs: float, error_df: int, *, power: float = 0.80, alpha: float = 0.05
+) -> float:
+    """Plus petit effet visible, en nombre d'écarts-types.
+
+    ``effective_runs`` vaut le nombre de sommets d'un plan à deux niveaux. Pour un autre plan,
+    c'est l'inverse de la variance du coefficient, exprimée pour un écart-type de 1.
+    """
 
     def gap(ratio: float) -> float:
-        return _power(ratio, 1.0, runs, degrees, alpha) - power
+        return _power(ratio, 1.0, effective_runs, error_df, alpha) - power
 
     upper = 1.0
     while gap(upper) < 0:
         upper *= 2
-    return sigma * float(optimize.brentq(gap, 0.0, upper))
+    return float(optimize.brentq(gap, 0.0, upper))

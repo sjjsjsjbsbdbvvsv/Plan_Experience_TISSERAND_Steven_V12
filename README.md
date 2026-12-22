@@ -113,7 +113,8 @@ doe/designs.py          Génération et codage des plans
 doe/blocking.py         Répartition en blocs sans confusion avec les facteurs
 doe/storage.py          Import des résultats et sauvegarde automatique
 doe/validation.py       Équilibre, orthogonalité et rang
-doe/guidance.py         Recommandation simple du plan
+doe/advisor.py          Conseil du plan à partir de questions simples
+doe/conclusions.py      Conclusions en français
 doe/modeling.py         Régression, ANOVA, PRESS et prédiction
 doe/diagnostics.py      Hypothèses et observations influentes
 doe/plots.py            Graphiques interactifs homogènes
