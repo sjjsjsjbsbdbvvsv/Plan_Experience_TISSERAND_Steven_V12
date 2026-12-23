@@ -219,6 +219,8 @@ def conclude(
     if interactions is None:
         interactions = analyze_interactions(result) if len(result.factors) > 1 else []
     visible = _visible_terms(result)
+    if not visible and result.config.deterministic and (main := _dominant(result)):
+        return _only_dominant(result, main, visible)
     if visible is None:
         return Conclusion(
             UNUSABLE,
@@ -359,6 +361,70 @@ def conclude(
     )
 
 
+def _dominant(result: DOEModelResult) -> tuple[str, float] | None:
+    """Le réglage qui suit à lui seul au moins la moitié des écarts entre calculs, avec cette part."""
+    values = result.clean_original[result.response].to_numpy(dtype=float)
+    total = float(np.sum((values - values.mean()) ** 2))
+    shares = {}
+    for factor in result.factors:
+        column = result.clean_original[factor]
+        if factor in result.categorical_factors:
+            columns = pd.get_dummies(column).to_numpy(dtype=float)
+        else:
+            x = column.to_numpy(dtype=float)
+            x = (x - x.mean()) / (float(np.ptp(x)) or 1.0)
+            columns = np.column_stack([x**power for power in range(min(3, column.nunique()))])
+        freedom = len(values) - np.linalg.matrix_rank(columns)
+        if freedom < 2 or total <= 0:
+            continue
+        gaps = values - columns @ np.linalg.lstsq(columns, values, rcond=None)[0]
+        # Part ajustée : une courbe passe toujours un peu mieux par quelques points.
+        shares[factor] = 1 - float(gaps @ gaps) / freedom / (total / (len(values) - 1))
+    if not shares:
+        return None
+    first = max(shares, key=shares.get)
+    return (first, shares[first]) if shares[first] >= 0.5 else None
+
+
+def _only_dominant(result: DOEModelResult, main: tuple[str, float], visible: set[Term] | None) -> Conclusion:
+    """Une simulation dont le modèle n'est pas vérifiable dit tout de même quel réglage domine."""
+    factor, share = main
+    others = [name for name in result.factors if name != factor]
+    return Conclusion(
+        CAREFUL,
+        [
+            "Le modèle complet n'est pas assez sûr avec ces calculs : il a trop de termes, ou il est trop simple. "
+            "Seul le réglage qui domine se dégage.",
+            *_different_twins(result),
+        ],
+        [
+            f"{factor} semble dominer : ce réglage suit à lui seul environ {100 * share:.0f} % des écarts entre "
+            "calculs. C'est une piste solide, pas encore une prévision."
+        ],
+        [],
+        [],
+        f"Ajoutez des calculs à d'autres valeurs de {factor}, puis relancez l'analyse. Relancer les mêmes calculs "
+        "n'apprendrait rien.",
+        demonstrated=visible,
+        unseen=[f"Rien de sûr pour : {', '.join(others)}."] if others else [],
+    )
+
+
+def _different_twins(result: DOEModelResult) -> list[str]:
+    """Deux calculs aux mêmes réglages doivent donner la même valeur."""
+    if not result.config.deterministic:
+        return []
+    data = result.clean_original
+    groups = data.groupby(result.factors, sort=False)[result.response]
+    gap = float((groups.max() - groups.min()).max())
+    if gap <= 0.005 * float(np.ptp(data[result.response].to_numpy(dtype=float))):
+        return []
+    return [
+        "Des calculs aux mêmes réglages donnent des valeurs différentes : le maillage a changé, ou un réglage "
+        "manque dans l'étude."
+    ]
+
+
 def _error_freedom(result: DOEModelResult) -> float:
     """Ce qu'il reste d'essais pour mesurer le hasard."""
     if result.lenth is not None:
@@ -461,6 +527,9 @@ def _simplified(result: DOEModelResult, visible: set[Term]) -> DOEModelResult | 
     if not visible or len(kept) >= len(result.terms):
         return None
     smaller = _refit(result, kept)
+    if result.config.deterministic and result.fit_statistics["R2_predit"] > 0.999:
+        # Le modèle retrouve déjà les calculs : le simplifier ne changerait rien d'utile.
+        return None
     before, after = (item.fit_statistics["R2_predit"] for item in (result, smaller))
     return smaller if np.isfinite(after) and after > 0 and not after <= before else None
 
@@ -475,7 +544,7 @@ def _doubts(
 ) -> tuple[list[str], bool]:
     statistics = result.fit_statistics
     predicted, adjusted = statistics["R2_predit"], statistics["R2_ajuste"]
-    reasons = []
+    reasons = _different_twins(result)
     simulated = result.config.deterministic
     if len(outliers) == 1:
         reasons.append(f"L'essai {outliers[0]} s'écarte nettement des autres : vérifiez sa mesure.")
@@ -577,7 +646,7 @@ def _next_step(
     if stop and result.config.deterministic:
         return (
             "Élargissez les plages, ou vérifiez que chaque réglage est bien transmis au calcul. Relancer les "
-            "mêmes calculs n'apprendrait rien."
+            "mêmes calculs n'apprendrait rien. Un maillage plus fin peut aussi révéler un effet."
         )
     if stop and _error_freedom(result) <= 3:
         return "Répétez les essais du plan, dans un nouvel ordre tiré au sort : c'est ce qui manque pour trancher."

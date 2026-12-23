@@ -1,5 +1,16 @@
 # Historique des évolutions
 
+## V13.2.0 : cahier des charges et calcul de structure
+
+- Nouveau souhait « Respecter une limite » : une contrainte ou une déformation doit tenir, et le logiciel cherche ensuite le mieux pour le reste, par exemple la masse. Il garde si possible la marge d'erreur du modèle.
+- Quand aucun réglage ne tient toutes les limites, l'écran et le rapport disent laquelle bloque, la meilleure valeur possible et les plages à élargir.
+- Une simulation est analysée sur une échelle multiplicative quand elle est nettement mieux prévue ainsi. Sur une poutre à la solution connue, le réglage conseillé passe de 18,8 g à 12,2 g, pour un optimum exact de 12,1 g.
+- Une simulation affiche où le vrai calcul devrait tomber, d'après l'erreur du modèle, et un seul calcul suffit pour vérifier le réglage.
+- Les écrans, les conclusions et le rapport d'une simulation parlent de calculs : plus de pièces, d'essais répétés ni de tests statistiques sans objet.
+- Quand le modèle d'une simulation n'est pas vérifiable, le réglage qui domine est nommé quand même. Deux calculs identiques aux résultats différents sont signalés.
+- Nouvel exemple « Calcul de structure » sur l'accueil, à adapter à votre pièce.
+- L'arrondi du réglage conseillé ne lui fait plus franchir une limite.
+
 ## V13.1.0 : prévisions à confirmer et cas d'usage
 
 - Nouvelle étape « Confirmer », entre les résultats et le rapport. Elle compare trois pièces à la prévision et dit clairement si le réglage est confirmé.

@@ -165,3 +165,32 @@ def test_goal_texts_and_marks():
 def test_confirmation_of_a_simulation_does_not_ask_for_three_runs():
     answer = assess_confirmation([10], predicted_mean=10, prediction_low=9, prediction_high=11, deterministic=True)
     assert answer.status == "Confirmé" and "essai" not in answer.message
+
+
+def fit_simulation(design, values, factors):
+    from doe import AnalysisConfig, compute_diagnostics, conclude, fit_doe_model
+
+    table = design.assign(y=values)
+    result = fit_doe_model(table, response="y", factors=factors, config=AnalysisConfig(deterministic=True))
+    return conclude(result, compute_diagnostics(result))
+
+
+def test_dominant_setting_is_named_when_the_model_cannot_be_checked():
+    import pandas as pd
+
+    corners = pd.DataFrame([(a, b, c) for a in (-1, 1) for b in (-1, 1) for c in (-1, 1)], columns=list("ABC")).astype(float)
+    extra = corners["A"] * corners["B"] * corners["C"]
+    answer = fit_simulation(corners, 10 * corners["A"] + corners["B"] + 4 * extra, list("ABC"))
+    assert answer.confidence == "À prendre avec prudence"
+    assert answer.findings[0].startswith("A semble dominer")
+    assert not answer.ranking and "Relancer les mêmes calculs n'apprendrait rien" in answer.next_step
+
+
+def test_same_settings_with_different_results_are_reported():
+    import pandas as pd
+
+    grid = pd.DataFrame([(a, b) for a in (-1, 0, 1) for b in (-1, 0, 1)] * 2, columns=list("AB")).astype(float)
+    values = 10 * grid["A"] + 5 * grid["B"]
+    assert not any("mêmes réglages" in text for text in fit_simulation(grid, values, list("AB")).confidence_reasons)
+    values[12] += 3
+    assert any("maillage a changé" in text for text in fit_simulation(grid, values, list("AB")).confidence_reasons)

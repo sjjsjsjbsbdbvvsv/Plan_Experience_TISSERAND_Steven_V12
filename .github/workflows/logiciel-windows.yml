@@ -53,7 +53,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: c2e5f76ac523038909ead083b47741b5c642227d
+          ref: aa2fe6a1ff309c44e58434ba9cd3a4215c2e3dc8
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -65,7 +65,7 @@ jobs:
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup --no-progress -y }
-          & $iscc /Qp "/DVersion=13.0.0" installateur\plan_experience.iss
+          & $iscc /Qp "/DVersion=13.1.0" installateur\plan_experience.iss
           if ($LASTEXITCODE) { exit 1 }
       - uses: actions/upload-artifact@v4
         with:

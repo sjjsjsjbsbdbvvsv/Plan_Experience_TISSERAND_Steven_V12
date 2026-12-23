@@ -680,6 +680,9 @@ def _prediction_step(
         unit = units.get(response, "")
         mean, low, high = (float(prediction[name]) for name in ("mean", "obs_ci_lower", "obs_ci_upper"))
         digits = useful_digits(result.clean_original[response])
+        # Une marge étroite demande des décimales de plus : « entre 23 et 23 » ne dit rien.
+        while digits < 6 and low < high and measure_text(low, digits) == measure_text(high, digits):
+            digits += 1
         text = f"{response} : {measure_text(mean, digits)} {unit}".strip() + " attendu"
         if result.config.deterministic and np.isfinite([low, high]).all():
             text += (

@@ -204,7 +204,7 @@ def _plan_chapter(study: dict[str, Any]) -> Chapter:
         bullets = [f"Il montre {text}." for text in chosen.learns] + [f"Limite : {_lower(text)}" for text in chosen.limits]
     return Chapter(
         "plan",
-        "Choix du plan d'essais",
+        "Choix du plan de calculs" if needs["simulation"] else "Choix du plan d'essais",
         lead=f"{plan['title']}, {_count(count, runs)}.",
         paragraphs=paragraphs,
         bullets=bullets,
@@ -345,8 +345,9 @@ def _closing_chapter(
             }.get(expected["status"], "Tenue en moyenne, sans marge sûre"),
         }
         if any(item["count"] for item in checks):
+            many = "" if study["needs"]["simulation"] else f" en moyenne sur {check['count']}"
             row["Calcul de vérification" if study["needs"]["simulation"] else "Essais de confirmation"] = (
-                f"{_measure(check['observed'], check['unit'], check['digits'])} en moyenne sur {check['count']}" if check["count"] else "–"
+                f"{_measure(check['observed'], check['unit'], check['digits'])}{many}" if check["count"] else "–"
             )
         rows.append(row)
     doubts = [
