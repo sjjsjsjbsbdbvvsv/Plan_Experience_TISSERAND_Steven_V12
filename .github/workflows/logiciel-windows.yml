@@ -67,9 +67,26 @@ jobs:
           if (-not (Test-Path $app)) { Get-Content installation.log -Tail 40; exit 1 }
           if (-not (Test-Path "$([Environment]::GetFolderPath('Desktop'))\Plan d'Expérience.lnk")) { throw "Pas d'icône sur le bureau" }
           "APP=$app" | Out-File $env:GITHUB_ENV -Append
-      - name: Ouvrir le logiciel comme un utilisateur
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install playwright
+      # Une seule étape : GitHub attend la fin des programmes ouverts avant de passer à la suivante.
+      - name: Ouvrir, faire une étude complète dans la vraie fenêtre, fermer
+        timeout-minutes: 12
         shell: pwsh
         run: |
+          $documents = [Environment]::GetFolderPath('MyDocuments')
+          "DOCUMENTS=$documents" | Out-File $env:GITHUB_ENV -Append
+          New-Item -ItemType Directory -Force captures | Out-Null
+          $failed = @()
+          function Photo($name) {
+            Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $img = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            [System.Drawing.Graphics]::FromImage($img).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+            $img.Save("$pwd\captures\$name.png")
+          }
           $env:PLAN_EXPERIENCE_CONTROLE = "9222"
           $start = Get-Date
           $p = Start-Process $env:APP -PassThru
@@ -78,38 +95,25 @@ jobs:
             try { $tabs = Invoke-RestMethod http://127.0.0.1:9222/json/list -TimeoutSec 3; if ($tabs) { break } } catch {}
           }
           "Fenêtre prête en $([int]((Get-Date) - $start).TotalSeconds) s"
+          Start-Sleep 3
+          Photo "bureau-ouverture"
           $p.Refresh(); "Titre : $($p.MainWindowTitle)"
-          $documents = "$([Environment]::GetFolderPath('MyDocuments'))"
-          "DOCUMENTS=$documents" | Out-File $env:GITHUB_ENV -Append
-          Get-ChildItem $documents -Recurse | Select-Object FullName
-          if (-not $tabs) { throw "La fenêtre ne s'est pas ouverte" }
-          if ($p.MainWindowTitle -ne "Plan d'Expérience") { throw "Titre inattendu" }
-          # Une deuxième ouverture doit se fermer d'elle-même.
-          $second = Start-Process $env:APP -PassThru
-          if (-not $second.WaitForExit(30000)) { throw "Deux copies ouvertes" }
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - run: pip install playwright
-      - name: Faire une étude complète dans la vraie fenêtre
-        shell: pwsh
-        run: python tests/parcours/etude_complete.py captures --fenetre http://127.0.0.1:9222 --documents "$env:DOCUMENTS"
-      - name: Photographier l'écran, puis fermer et rouvrir
-        if: always()
-        shell: pwsh
-        run: |
-          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-          $img = New-Object System.Drawing.Bitmap $b.Width, $b.Height
-          [System.Drawing.Graphics]::FromImage($img).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
-          New-Item -ItemType Directory -Force captures | Out-Null
-          $img.Save("$pwd\captures\bureau-windows.png")
-          Get-ChildItem "$env:DOCUMENTS" -Recurse -Include *.pdf, *.xlsx, *.json, journal.txt | Copy-Item -Destination captures
-          Get-Process PlanExperience | ForEach-Object { [void]$_.CloseMainWindow() }
-          Start-Sleep 6
-          if (Get-Process PlanExperience -ErrorAction SilentlyContinue) { throw "Le logiciel ne se ferme pas" }
-          $log = Get-ChildItem "$env:DOCUMENTS" -Recurse -Filter journal.txt | Get-Content
-          if ($log) { $log; throw "Le journal contient des erreurs" }
+          if ($p.MainWindowTitle -ne "Plan d'Expérience") { $failed += "titre inattendu" }
+          if (-not $tabs) { $failed += "la fenêtre ne s'est pas ouverte" }
+          else {
+            # Une deuxième ouverture doit se fermer d'elle-même.
+            $second = Start-Process $env:APP -PassThru
+            if (-not $second.WaitForExit(30000)) { $failed += "deux copies ouvertes"; $second.Kill() }
+            python tests/parcours/etude_complete.py captures --fenetre http://127.0.0.1:9222 --documents "$documents"
+            if ($LASTEXITCODE) { $failed += "étude complète" }
+            Photo "bureau-fin"
+          }
+          [void]$p.CloseMainWindow()
+          if (-not $p.WaitForExit(15000)) { $failed += "le logiciel ne se ferme pas"; $p.Kill() }
+          Get-ChildItem $documents -Recurse -Include *.pdf, *.xlsx, *.json, journal.txt | Copy-Item -Destination captures
+          $log = Get-ChildItem $documents -Recurse -Filter journal.txt | Get-Content
+          if ($log) { $log; $failed += "erreurs dans le journal" }
+          if ($failed) { throw ($failed -join ", ") }
       - name: Désinstaller, sans toucher aux études
         shell: pwsh
         run: |
