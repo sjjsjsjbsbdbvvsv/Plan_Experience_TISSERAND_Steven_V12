@@ -20,7 +20,7 @@ from doe import (
     conclude,
     optimize_responses,
 )
-from doe.conclusions import CAREFUL, RELIABLE, _visible_terms, misses_an_effect
+from doe.conclusions import CAREFUL, RELIABLE, _visible_terms, misses_an_effect, usual_error
 from doe.designs import code_physical
 from doe.formatting import distinct_digits, measure_text, useful_digits
 from doe.interactions import CLEAR
@@ -235,6 +235,7 @@ class Analysis:
             "r2_adjusted": fit.get("R2_ajuste"),
             "r2_predicted": fit.get("R2_predit"),
             "s": fit.get("Erreur_prevision" if result.config.deterministic else "RMSE"),
+            "usual_error": usual_error(result, next(r["unit"] for r in self.study["responses"] if r["name"] == response)),
             "multiplicative": result.has_curved_scale,
             "n": fit.get("N"),
             "lack_of_fit": lack[["Source", "Somme_carres", "DDL", "F", "p"]].to_dict("records"),

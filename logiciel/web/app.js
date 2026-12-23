@@ -16,7 +16,8 @@ const fd = (v, d) => { if (v == null || d == null || d > 6 || Math.abs(v) >= 1e6
 const exact = v => v == null ? "" : typeof v === "string" ? v : String(+v.toPrecision(10)).replace(".", ",");
 const num = t => { t = String(t ?? "").replace(/[\s\u00a0\u202f]/g, "").replace(",", ".").replace("−", "-"); return t === "" || !isFinite(t) ? null : +t; };
 const pv = p => p == null ? "" : p < .001 ? "< 0,001" : p.toFixed(3).replace(".", ",");
-const pct = v => v == null ? "non calculable" : v <= 0 ? "aucune" : f(100 * v, 3) + " %";
+const pct = v => v == null ? "non calculable" : v <= 0 ? "aucune" : v > .999 && v < 1 ? "plus de 99,9 %" : f(100 * v, 3) + " %";
+const gapUnit = u => unit(u === "%" ? "points" : u);
 const unit = u => u ? " " + esc(u) : "";
 const share = v => v == null ? "" : v > 0 && v < .0005 ? "< 0,1 %" : (100 * v).toFixed(1).replace(".", ",") + " %";
 /* Une simulation n'a ni pièce ni essai répété : ses écrans parlent de calculs. L'apostrophe peut être déjà échappée par esc(). */
@@ -255,7 +256,7 @@ ${hint.length && !A.lenth && !A.deterministic ? strict(A, hint) : ""}`;
   effets() {
     const c = report.summary;
     return `<h1>Qu'est-ce qui compte, et de combien ?</h1><ul class="plain say">${c.findings.map(t => `<li>${esc(t)}</li>`).join("")}</ul>${c.unseen.map(t => `<p>${esc(t)}</p>`).join("")}
-${report.effects.useful && report.effects.sizes.length ? `<figure><h2>Prouvé, et assez grand pour vous ?</h2><div class="plot" data-plot="sizes"></div><figcaption>Le point est le plus grand changement obtenu en déplaçant ce réglage seul. La barre montre l'incertitude. À droite du trait orange, l'effet dépasse votre seuil de ${f(report.effects.useful)}${unit(state.study.responses[resp].unit)}.</figcaption></figure>` : ""}
+${report.effects.useful && report.effects.sizes.length ? `<figure><h2>Prouvé, et assez grand pour vous ?</h2><div class="plot" data-plot="sizes"></div><figcaption>Le point est le plus grand changement obtenu en déplaçant ce réglage seul. La barre montre l'incertitude. À droite du trait orange, l'effet dépasse votre seuil de ${f(report.effects.useful)}${gapUnit(state.study.responses[resp].unit)}.</figcaption></figure>` : ""}
 <figure><h2>Les effets, du plus grand au plus petit</h2><div class="plot" data-plot="pareto"></div><figcaption>${report.anova.deterministic ? `Plus la barre est longue, plus le réglage change le résultat.${report.anova.multiplicative ? " Les longueurs sont calculées sur le logarithme du résultat." : ""}` : "Une barre qui dépasse le trait rouge est un effet trop grand pour venir du hasard."}</figcaption></figure>
 <figure><h2>Comment chaque réglage agit</h2><div class="plot" data-plot="main"></div><figcaption>Pente forte, effet important.${report.anova.deterministic ? "" : " Les barres verticales montrent l'incertitude."}</figcaption></figure>`;
   },
@@ -267,7 +268,7 @@ ${report.effects.useful && report.effects.sizes.length ? `<figure><h2>Prouvé, e
   },
   qualite() {
     const A = report.anova, P = A.r2_predicted;
-    return `<h1>Peut-on croire le modèle ?</h1><p class="say">Il explique ${pct(A.r2)} des écarts entre les essais${P == null ? "." : P <= 0 ? ", mais il ne sait pas prévoir un essai nouveau." : ` et en prévoirait ${pct(P)} sur un essai nouveau.`}</p>
+    return `<h1>Peut-on croire le modèle ?</h1><p class="say">Il explique ${pct(A.r2)} des écarts entre les essais${P == null ? "." : P <= 0 ? ", mais il ne sait pas prévoir un essai nouveau." : ` et en prévoirait ${pct(P)} sur un essai nouveau.`}${A.usual_error ? ` ${esc(A.usual_error)}` : ""}</p>
 <ul class="plain">${report.check.messages.map(t => `<li>${esc(t)}</li>`).join("")}</ul>
 ${report.can_simplify ? `<div class="conf n"><i aria-hidden="true">i</i><div><b>${report.simplified ? "Modèle limité aux effets démontrés" : "Un modèle plus simple prévoit mieux"}</b><p>${report.simplified ? "Les effets non démontrés ont été retirés du calcul." : "En gardant seulement les effets démontrés, la prévision d'un essai nouveau s'améliore."}</p><button id="simplify">${report.simplified ? "Revenir au modèle complet" : "Utiliser le modèle plus simple"}</button></div></div>` : ""}
 <div class="two"><figure><h2>Mesuré et prévu</h2><div class="plot" data-plot="observed"></div><figcaption>Plus les points sont près de la ligne, mieux le modèle décrit les essais.</figcaption></figure>
@@ -341,7 +342,7 @@ ${A.multiplicative ? MULTIPLIES : ""}${[...A.warnings, ...(A.dropped.length ? ["
   qualite() {
     const C = report.check, A = report.anova;
     return `<h1>La qualité en chiffres</h1>
-<div class="big4"><div>R²<strong>${pct(A.r2)}</strong><span class="s">part expliquée</span></div><div>R² ajusté<strong>${pct(A.r2_adjusted)}</strong><span class="s">corrigé du nombre de termes</span></div><div>R² prédit<strong>${pct(A.r2_predicted)}</strong><span class="s">part prévue sur un essai nouveau</span></div><div>${A.deterministic ? "Erreur" : "S"}<strong>${f(A.s)}</strong><span class="s">${A.deterministic ? "erreur habituelle sur un calcul nouveau" : "erreur type du modèle"}${unit(state.study.responses[resp].unit) ? ", en" + unit(state.study.responses[resp].unit) : ""}</span></div></div>
+<div class="big4"><div>R²<strong>${pct(A.r2)}</strong><span class="s">part expliquée</span></div><div>R² ajusté<strong>${pct(A.r2_adjusted)}</strong><span class="s">corrigé du nombre de termes</span></div><div>R² prédit<strong>${pct(A.r2_predicted)}</strong><span class="s">part prévue sur un essai nouveau</span></div><div>${A.deterministic ? "Erreur" : "S"}<strong>${f(A.s)}</strong><span class="s">${A.deterministic ? "erreur habituelle sur un calcul nouveau" : "erreur type du modèle"}${unit(state.study.responses[resp].unit) ? ", en" + gapUnit(state.study.responses[resp].unit) : ""}</span></div></div>
 ${A.deterministic ? "" : `<h2>Manque d'ajustement</h2><p class="lead">Il compare l'erreur du modèle à la dispersion des essais répétés. Une valeur p sous 0,05 dit que le modèle oublie quelque chose.</p><div class="scroll"><table><thead><tr><th>Source</th><th>DDL</th><th>Somme des carrés</th><th>F</th><th>Valeur p</th></tr></thead><tbody>${A.lack_of_fit.map(r => `<tr><td>${esc(r.Source)}</td><td>${f(r.DDL)}</td><td>${f(r.Somme_carres)}</td><td>${f(r.F)}</td><td>${pv(r.p)}</td></tr>`).join("")}</tbody></table></div>`}
 <h2>Résidus</h2>${C.residuals ? '<figure><div class="plot" data-plot="residuals"></div><figcaption>Quatre vues des écarts entre mesures et modèle : droite de Henry, résidus selon la prévision, répartition, et ordre des essais.</figcaption></figure>' : ""}
 ${A.deterministic ? "" : `<div class="scroll"><table><thead><tr><th>Test</th><th>Statistique</th><th>Valeur p</th><th class="l">Lecture</th></tr></thead><tbody>${C.tests.map(r => `<tr><td>${esc(r.Test)}</td><td>${f(r.Statistique)}</td><td>${pv(r.p)}</td><td class="l">${esc(r.Conclusion)}</td></tr>`).join("")}</tbody></table></div>`}

@@ -9,7 +9,7 @@ import pandas as pd
 import pytest
 
 from doe import ResponseGoal
-from doe.conclusions import RELIABLE, conclude
+from doe.conclusions import RELIABLE, conclude, usual_error
 from doe.confirmation import assess_confirmation
 from doe.diagnostics import compute_diagnostics
 from doe.formatting import simulation_words
@@ -340,3 +340,24 @@ def test_impossible_prediction_is_never_shown_as_safe(session, monkeypatch):
     impossible = [item for item in items if item["low"] <= 0]
     assert impossible
     assert all("sous zéro" in item["doubt"] for item in impossible)
+
+
+def test_a_change_of_a_percentage_is_given_in_points():
+    options = {
+        "response": "Contrainte",
+        "factors": ["Épaisseur", "Cœur"],
+        "categorical_factors": ["Cœur"],
+        "config": AnalysisConfig(include_quadratic=True, deterministic=True),
+        "model_units": "coded",
+        "factor_metadata": {"Épaisseur": {"low": 30, "high": 60, "unit": "mm"}},
+    }
+    result = fit_on_best_scale(planks(), **options)
+    finding = next(
+        text for text in conclude(result, compute_diagnostics(result), unit="%").findings if text.startswith("Épaisseur")
+    )
+    # La contrainte varie comme 1/épaisseur² : de 30 à 60 mm, elle est divisée par 4.
+    assert " points en moyenne, soit divisé par 4" in finding
+    assert "%" not in finding
+    assert "% de la valeur" in usual_error(result, "%")
+    ordinary = fit_doe_model(planks(), **options)
+    assert usual_error(ordinary, "%").endswith("points.")

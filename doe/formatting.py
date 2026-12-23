@@ -59,3 +59,8 @@ def measure_text(value: float, digits: int) -> str:
         if float(text) == 0:
             text = text.removeprefix("-")
     return text.replace(".", ",").replace("-", "−")
+
+
+def gap_unit(unit: str) -> str:
+    """Unité d'un écart : passer de 424 % à 98 %, c'est perdre 326 points, pas 326 %."""
+    return "points" if unit.strip() == "%" else unit

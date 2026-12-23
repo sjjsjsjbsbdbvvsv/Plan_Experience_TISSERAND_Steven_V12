@@ -36,6 +36,7 @@ from .conclusions import (
     conclude,
     french_number,
     misses_an_effect,
+    usual_error,
 )
 from .confirmation import ConfirmationAssessment
 from .diagnostics import DiagnosticResult
@@ -252,6 +253,8 @@ def _p_text(value: float) -> str:
 
 
 def _percent(share: float) -> str:
+    if 0.999 < share < 1:
+        return "plus de 99,9 %"
     return f"{100 * share:.1f} %".replace(".", ",").replace("-", "−")
 
 
@@ -381,6 +384,7 @@ def _quality_step(
             if np.isfinite(predicted)
             else "."
         )
+        answer = f"{answer} {usual_error(result, unit)}".strip()
     parts: list[Flowable] = [write.say(answer, "answer")]
     if diagnostic.available:
         parts.append(quality_charts(result, diagnostic, write.theme, WIDTH, unit))

@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 from patsy import dmatrix
 
-from .modeling import DOEModelResult, Term, _term_formula, _term_p_values, fit_doe_model
+from .modeling import DOEModelResult, Term, _term_formula, _term_p_values, apply_transform, fit_doe_model
 
 CLEAR = "Interaction nette"
 NOT_SEEN = "Pas d'interaction visible"
@@ -151,13 +151,23 @@ def _interaction_part(lines: pd.DataFrame, pair: Term) -> np.ndarray:
     return table - table.mean(axis=0) - table.mean(axis=1, keepdims=True) + table.mean()
 
 
-def _lines_cross(lines: pd.DataFrame, pair: Term) -> bool:
-    """Vrai si l'ordre de deux droites change d'un bout à l'autre du graphique."""
+def _reversal(result: DOEModelResult, lines: pd.DataFrame, pair: Term) -> tuple[bool, bool]:
+    """L'ordre de deux droites change-t-il, et assez pour changer le choix d'un réglage ?
+
+    Des courbes presque confondues se croisent souvent. L'écart doit dépasser, des deux côtés, 5 % de
+    l'étendue du graphique et, en simulation, l'erreur habituelle du modèle.
+    """
     table = lines.pivot(index=pair[0], columns=pair[1], values="Prevision").to_numpy()
-    return any(
-        (table[:, i] - table[:, j]).min() < 0 < (table[:, i] - table[:, j]).max()
-        for i, j in combinations(range(table.shape[1]), 2)
-    )
+    scales = [(table, 0.05 * np.ptp(table))]
+    error = result.fit_statistics["Erreur_modele"]
+    if result.config.deterministic and np.isfinite(error):
+        scales.append((apply_transform(table, result.transform), 2 * error))
+    crossed, clear = False, False
+    for i, j in combinations(range(table.shape[1]), 2):
+        gaps = [(values[:, i] - values[:, j], least) for values, least in scales]
+        crossed |= bool(gaps[0][0].min() < 0 < gaps[0][0].max())
+        clear |= all(gap.min() < -least and gap.max() > least for gap, least in gaps)
+    return crossed, clear
 
 
 def _upper_bound(result: DOEModelResult, pair: Term, amplitude: float) -> float:
@@ -209,7 +219,7 @@ def analyze_interactions(result: DOEModelResult) -> list[InteractionPair]:
         amplitude = float(2 * np.abs(_interaction_part(lines, pair)).max())
         visible, p = _decide(model, pair, amplitude)
         at_most = _upper_bound(model, pair, amplitude) if linear else np.nan
-        crossing = _lines_cross(lines, pair)
+        crossed, crossing = _reversal(model, lines, pair)
         if visible is None:
             status = UNKNOWN
             message = (
@@ -222,6 +232,8 @@ def analyze_interactions(result: DOEModelResult) -> list[InteractionPair]:
             message += (
                 " Les droites se croisent : le meilleur réglage de l'un change selon l'autre."
                 if crossing
+                else " Des droites se croisent, mais leur écart est trop petit pour changer le choix du réglage."
+                if crossed
                 else " Les droites ne sont pas parallèles, mais ne se croisent pas dans la plage étudiée."
             )
         else:

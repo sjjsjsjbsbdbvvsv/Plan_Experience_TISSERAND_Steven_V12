@@ -16,6 +16,7 @@ import pandas as pd
 
 from doe import analyze_interactions
 from doe.conclusions import _mean_change, _visible_terms, french_number
+from doe.formatting import gap_unit
 from doe.interactions import CLEAR, UNKNOWN
 
 from .etude import number
@@ -75,6 +76,9 @@ def valeurs(result, diagnostic, conclusion, interactions, *, unites=None, option
     def u(x, nom, chiffres=3):
         return f"{french_number(float(x), chiffres)} {unites.get(nom, '')}".strip()
 
+    def ecart_de(x, nom):
+        return f"{french_number(float(x))} {gap_unit(unites.get(nom, ''))}".strip()
+
     def niveau(x, nom):
         return str(x) if nom in result.categorical_factors else u(x, nom, 4)
 
@@ -95,7 +99,7 @@ def valeurs(result, diagnostic, conclusion, interactions, *, unites=None, option
     v["plan_voit_interactions"] = bool(config.include_interactions) and not inconnues
     if option and np.isfinite(option.detectable):
         v["effet_detectable"] = (
-            u(option.detectable * variation, y) if variation
+            ecart_de(option.detectable * variation, y) if variation
             else f"{option.detectable:.1f} fois la variation normale des mesures".replace(".", ",")
         )
 
@@ -128,9 +132,9 @@ def valeurs(result, diagnostic, conclusion, interactions, *, unites=None, option
         v |= {"facteur_fort": n, "facteur_fort_est_choix": n in result.categorical_factors,
               "facteur_fort_courbe": (n, n) in visibles, "fort_bas": niveau(bas, n), "fort_haut": niveau(haut, n),
               "facteur_fort_interagit": any(n in (a.first, a.second) for a in retenues),
-              "sens_fort": "augmente" if ecart > 0 else "baisse", "effet_fort": u(abs(ecart), y)}
+              "sens_fort": "augmente" if ecart > 0 else "baisse", "effet_fort": ecart_de(abs(ecart), y)}
     if len(actifs) > 1:
-        v["facteur_second"], v["effet_second"] = actifs[1], u(abs(_mean_change(result, actifs[1])[0]), y)
+        v["facteur_second"], v["effet_second"] = actifs[1], ecart_de(abs(_mean_change(result, actifs[1])[0]), y)
 
     # Interactions
     v |= {"n_paires": len(interactions), "n_interactions_nettes": len(retenues), "n_interactions_pistes": len(pistes),
@@ -144,7 +148,7 @@ def valeurs(result, diagnostic, conclusion, interactions, *, unites=None, option
         t = a.lines.pivot(index=a.first, columns=a.second, values="Prevision")
         plage = float(np.ptp(t.to_numpy()))
         def sens(d):
-            return "ne change presque pas" if abs(d) < 0.05 * plage else f"{'augmente' if d > 0 else 'baisse'} de {u(abs(d), y)}"
+            return "ne change presque pas" if abs(d) < 0.05 * plage else f"{'augmente' if d > 0 else 'baisse'} de {ecart_de(abs(d), y)}"
         v |= {"inter_a": a.first, "inter_b": a.second, "droites_croisees": bool(a.crossing),
               "a_bas": niveau(t.index[0], a.first), "a_haut": niveau(t.index[-1], a.first),
               "b_bas": niveau(t.columns[0], a.second), "b_haut": niveau(t.columns[-1], a.second),
@@ -154,7 +158,7 @@ def valeurs(result, diagnostic, conclusion, interactions, *, unites=None, option
     v["r2"], v["r2_predit_disponible"] = _r2(stat["R2"]), bool(np.isfinite(stat["R2_predit"]))
     if v["r2_predit_disponible"]:
         v |= {"r2_ajuste": _r2(stat["R2_ajuste"]), "r2_predit": _r2(stat["R2_predit"]), "r2_predit_val": stat["R2_predit"],
-              "ecart_ajuste_predit": stat["R2_ajuste"] - stat["R2_predit"], "erreur_prevision": u(stat["Erreur_prevision"], y)}
+              "ecart_ajuste_predit": stat["R2_ajuste"] - stat["R2_predit"], "erreur_prevision": ecart_de(stat["Erreur_prevision"], y)}
     manque = result.lack_of_fit.loc[result.lack_of_fit["Source"] == "Manque d'ajustement", "p"].dropna()
     v["manque_ajustement"] = bool(len(manque) and manque.iloc[0] <= alpha)
 

@@ -179,3 +179,29 @@ def test_blocks_and_missing_measurements_are_accepted():
     table = pd.Series({pair: answer.status for pair, answer in by_pair(result).items()})
     assert table["A", "B"] == CLEAR
     assert (table.drop(("A", "B")) == NOT_SEEN).all()
+
+
+def _cores(order):
+    """Une épaisseur et trois cœurs, deux d'entre eux presque confondus."""
+    # Dans le plan codé, les cœurs valent -1, 0 et 1.
+    factors = [
+        FactorSpec("Épaisseur", low=20, high=60),
+        FactorSpec("Cœur", kind="categorical", levels=["Carré", "Hexagone", "Plein"]),
+    ]
+    design = replicate_design(full_factorial(factors), 3)
+
+    def answer(data):
+        x, core = data["Épaisseur"].astype(float), data["Cœur"]
+        gap = np.where(core == 0, order * x, 0.0)
+        return 100 - 30 * x + gap + np.where(core == 1, -40 + 25 * x, 0.0)
+
+    return by_pair(analyse(design, factors, answer))["Épaisseur", "Cœur"]
+
+
+def test_nearly_identical_lines_do_not_change_the_choice():
+    close = _cores(order=1.0)
+    assert close.status == CLEAR and not close.crossing
+    assert "trop petit pour changer le choix" in close.message
+    wide = _cores(order=20.0)
+    assert wide.crossing
+    assert "le meilleur réglage de l'un change" in wide.message

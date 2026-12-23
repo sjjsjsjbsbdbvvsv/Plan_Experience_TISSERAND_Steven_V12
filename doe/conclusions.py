@@ -9,6 +9,7 @@ import pandas as pd
 from scipy import stats
 
 from .diagnostics import DiagnosticResult, compute_diagnostics
+from .formatting import gap_unit
 from .interactions import (
     CLEAR,
     UNKNOWN,
@@ -124,6 +125,29 @@ def _mean_change(result: DOEModelResult, factor: str) -> tuple[float, object, ob
     return float(means[-1] - means[0]), levels[0], levels[-1]
 
 
+def _factor_of_change(result: DOEModelResult, factor: str) -> float:
+    """Rapport des moyennes aux deux bouts de la plage, si le réglage multiplie la réponse. Sinon 1."""
+    if result.transform != "log":
+        return 1.0
+    ends = [float(value) for value in result.physical_domain(factor)]
+    frame = pd.DataFrame([{**row, factor: end} for end in ends for row in middle_settings(result, factor)])
+    means = result.predict_physical(frame)["mean"].to_numpy().reshape(2, -1).mean(axis=1)
+    return float(means.max() / means.min())
+
+
+def usual_error(result: DOEModelResult, unit: str = "") -> str:
+    """Erreur habituelle du modèle sur un essai qu'on lui cache, en mots. Vide si elle est inconnue."""
+    error = result.fit_statistics["Erreur_prevision"]
+    if not np.isfinite(error) or not result.fit_statistics["R2_predit"] > 0:
+        return ""
+    if result.transform == "log":
+        share = 100 * float(np.expm1(result.fit_statistics["Erreur_modele"]))
+        size = f"d'environ {french_number(share, 2)} % de la valeur" if share >= 1 else "de moins de 1 % de la valeur"
+    else:
+        size = f"d'environ {_with_unit(french_number(error, 2), gap_unit(unit))}"
+    return f"Sur un {'calcul' if result.config.deterministic else 'essai'} qu'on lui cache, son erreur habituelle est {size}."
+
+
 def _describe(
     result: DOEModelResult,
     factor: str,
@@ -139,8 +163,8 @@ def _describe(
     counts = "compte" if useful or abs(change) >= 0.15 * strongest else "a un effet faible"
     remark = ""
     if useful:
-        limit = _with_unit(french_number(useful), unit)
-        largest = _with_unit(french_number(judged.high), unit)
+        limit = _with_unit(french_number(useful), gap_unit(unit))
+        largest = _with_unit(french_number(judged.high), gap_unit(unit))
         if judged.verdict == TOO_SMALL:
             counts = "a un effet réel, mais trop faible pour compter"
             remark = f" Au plus {largest}, sous votre seuil de {limit}."
@@ -151,7 +175,7 @@ def _describe(
                 remark += f" L'effet pourrait atteindre {largest}."
         elif judged.verdict == LIKELY_USEFUL and np.isfinite(judged.low):
             remark = f" Avec l'incertitude, l'effet peut aussi être sous votre seuil de {limit}."
-    size = _with_unit(french_number(abs(change)), unit)
+    size = _with_unit(french_number(abs(change)), gap_unit(unit))
     if factor in result.categorical_factors:
         return f"{factor} {counts} : {result.response} est plus élevé de {size} avec {end} qu'avec {start}.{remark}"
     move = f"de {french_number(start, 4)} à {_with_unit(french_number(end, 4), factor_unit)}"
@@ -164,6 +188,9 @@ def _describe(
         return text + reason + remark
     verb = "augmente" if change > 0 else "diminue"
     text = f"{factor} {counts} : passer {move} {verb} {result.response} de {size} en moyenne"
+    ratio = _factor_of_change(result, factor)
+    if ratio >= 1.5:
+        text += f", soit {'multiplié' if change > 0 else 'divisé'} par {french_number(ratio, 2)}"
     if curved:
         text += ", en suivant une courbe"
     return text + "." + remark
@@ -177,10 +204,10 @@ def _unseen(
         return []
     if not useful:
         return [f"Aucun effet visible pour : {', '.join(names)}. Cela ne prouve pas qu'il n'y en a aucun."]
-    limit = _with_unit(french_number(useful), unit)
+    limit = _with_unit(french_number(useful), gap_unit(unit))
     excluded = [name for name in names if sizes[name].verdict == EXCLUDED]
     unsure = [
-        f"{name} (jusqu'à {_with_unit(french_number(sizes[name].high), unit)})"
+        f"{name} (jusqu'à {_with_unit(french_number(sizes[name].high), gap_unit(unit))})"
         if np.isfinite(sizes[name].high) and sizes[name].high >= useful
         else name
         for name in names
@@ -302,7 +329,7 @@ def conclude(
     if useful and not active and not hinted and not unknown and not outliers and all(
         size.verdict == EXCLUDED for size in sizes.values()
     ):
-        limit = _with_unit(french_number(useful), unit)
+        limit = _with_unit(french_number(useful), gap_unit(unit))
         return Conclusion(
             RELIABLE,
             [

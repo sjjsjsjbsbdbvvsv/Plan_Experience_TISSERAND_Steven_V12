@@ -1,5 +1,11 @@
 # Historique des évolutions
 
+## V13.5.0 : des phrases plus justes dans les résultats
+
+- L'écart d'une mesure en % est donné en points : « diminue de 326 points », et non « de 326 % ». En simulation, le logiciel ajoute « divisé par » ou « multiplié par » quand le réglage agit ainsi.
+- Interactions : des courbes presque confondues qui se croisent ne sont plus présentées comme un changement du meilleur réglage.
+- Qualité : l'erreur habituelle du modèle est écrite à côté du R², et un R² de 99,98 % n'est plus arrondi à 100 %.
+
 ## V13.4.0 : deux plongeoirs et des plans vérifiables
 
 - Formation, niveau 4 : un plongeoir dont le cahier des charges n'est pas réalisable.
