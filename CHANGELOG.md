@@ -9,6 +9,13 @@
 - Un modèle trop chargé peut être réduit aux effets démontrés quand il prévoit mieux ainsi.
 - `doe/guidance.py` est remplacé par `doe/advisor.py`. L'ancienne copie `app_V12_1_hotfix.py`, qui en dépendait, est retirée ; elle reste dans la version V12.
 
+### Rapport PDF
+
+- Le rapport suit l'ordre de l'analyse : ANOVA, qualité du modèle, effets et interactions, surfaces de réponse, réglage optimal, prédiction. Une courte synthèse l'ouvre.
+- Chaque étape a son graphique et une phrase qui dit comment le lire. Les graphiques sont dessinés sans navigateur.
+- Les surfaces ne sont pas dessinées quand aucun effet n'est démontré.
+- Couleurs, logo et polices se remplacent dans `doe/report_theme.py`.
+
 ### Nouveaux plans
 
 - Factoriel fractionnaire, Plackett-Burman, criblage définitif et repliement d'un plan.

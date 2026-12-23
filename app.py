@@ -1814,11 +1814,8 @@ with report_tab:
             models=models,
             diagnostics=diagnostics,
             design_metadata=st.session_state.design_result.metadata,
-            recommendations=[
-                f"{response} : {conclusion.confidence}. " + " ".join(conclusion.sentences())
-                for response, conclusion in st.session_state.conclusions.items()
-            ]
-            + general_recommendations,
+            recommendations=general_recommendations,
+            conclusions=st.session_state.conclusions,
             optimization=st.session_state.optimization_results
             if isinstance(st.session_state.optimization_results, pd.DataFrame)
             else None,
