@@ -34,15 +34,17 @@ def _safe_test(name: str, statistic: float, p_value: float | None, conclusion: s
 
 
 def compute_diagnostics(result: DOEModelResult, alpha: float = 0.05) -> DiagnosticResult:
-    model = result.model
+    # Avec un facteur difficile à changer, les essais d'un même groupe partagent un décalage :
+    # on juge chaque essai par rapport à son groupe, sinon ce décalage passerait pour une dérive.
+    model = result.error_model if result.error_model is not None else result.model
     residuals = np.asarray(model.resid, dtype=float)
     fitted = np.asarray(model.fittedvalues, dtype=float)
     n = len(residuals)
     messages: list[str] = []
     rows: list[dict[str, Any]] = []
 
-    exog = np.asarray(model.model.exog, dtype=float)
-    p = exog.shape[1]
+    exog = np.asarray(result.model.model.exog, dtype=float)
+    p = np.asarray(model.model.exog).shape[1]
     names = result.coefficients["Terme"].tolist()
     vif_rows = []
     for index, name in enumerate(names):
@@ -120,7 +122,7 @@ def compute_diagnostics(result: DOEModelResult, alpha: float = 0.05) -> Diagnost
         )
 
     try:
-        bp_stat, bp_p, _, _ = het_breuschpagan(residuals, model.model.exog)
+        bp_stat, bp_p, _, _ = het_breuschpagan(residuals, exog)
         if np.isfinite(bp_stat) and np.isfinite(bp_p):
             rows.append(
                 _safe_test(
@@ -138,7 +140,7 @@ def compute_diagnostics(result: DOEModelResult, alpha: float = 0.05) -> Diagnost
         messages.append(f"Le test de variance constante n'a pas pu être calculé : {exc}")
 
     dw = float(durbin_watson(residuals))
-    if np.isfinite(dw):
+    if np.isfinite(dw) and result.split_plot is None:
         rows.append(
             _safe_test(
                 "Durbin-Watson (indépendance)",

@@ -7,7 +7,7 @@ une ou deux autres possibilités. Un plan proposé est toujours déjà construit
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from math import prod
 from typing import Literal
 
@@ -27,7 +27,7 @@ from .modeling import AnalysisConfig, fit_doe_model
 from .optimal import LinearConstraint, d_optimal_design
 from .power import detectable_ratio
 from .screening import definitive_screening, fractional_factorial, plackett_burman
-from .splitplot import split_plot_design
+from .splitplot import split_plot_design, split_plot_detectable, split_plot_repeats
 
 Goal = Literal["comprendre", "regler", "robustesse", "formule"]
 
@@ -62,6 +62,8 @@ class PlanOption:
     learns: list[str]
     limits: list[str]
     detectable: float
+    # Même mesure pour les facteurs difficiles à changer, vus avec moins de précision.
+    detectable_hard: float = float("nan")
 
     @property
     def runs(self) -> int:
@@ -94,6 +96,11 @@ _CURVE = "la courbure, donc un optimum à l'intérieur des plages"
 _CENTER_ALERT = "une alerte si la réponse est courbe, grâce aux essais au centre"
 
 
+def _grouped(base: DesignResult, factors: list[FactorSpec], count: int) -> DesignResult:
+    """Regroupe les essais par réglage difficile, avec assez de groupes pour conclure."""
+    return split_plot_design(base, factors, **split_plot_repeats(base, factors, count))
+
+
 def _two_level_candidates(
     factors: list[FactorSpec], numeric: bool, needs: StudyNeeds
 ) -> list[_Candidate]:
@@ -107,7 +114,7 @@ def _two_level_candidates(
     def full(replicates: int, middle: int, reason: str) -> _Candidate:
         def build(count: int) -> DesignResult:
             if hard:
-                return split_plot_design(full_factorial(factors), factors, replicates=max(2, count))
+                return _grouped(full_factorial(factors), factors, count)
             return replicate_design(full_factorial(factors, center_points=middle), count)
 
         return _Candidate(
@@ -122,9 +129,7 @@ def _two_level_candidates(
     def fraction(runs: int, separates_pairs: bool) -> _Candidate:
         def build(count: int) -> DesignResult:
             if hard:
-                return split_plot_design(
-                    fractional_factorial(factors, runs=runs), factors, replicates=max(2, count)
-                )
+                return _grouped(fractional_factorial(factors, runs=runs), factors, count)
             return replicate_design(
                 fractional_factorial(factors, runs=runs, center_points=centers), count
             )
@@ -243,6 +248,11 @@ def _surface_candidates(
     k = len(factors)
     learns = [_MAINS, *([_PAIRS] if k > 1 else []), _CURVE]
     middle = 1 if needs.simulation else None
+    hard = any(factor.hard_to_change for factor in factors)
+
+    def arrange(base: DesignResult, count: int) -> DesignResult:
+        return _grouped(base, factors, count) if hard else base
+
     custom = _optimal_candidate(
         factors,
         needs,
@@ -259,7 +269,12 @@ def _surface_candidates(
         return [custom]
     composite = _Candidate(
         "Plan composite centré",
-        lambda _: central_composite_design(factors, center_points=middle or (6 if k == 3 else 5)),
+        lambda count: arrange(
+            central_composite_design(
+                factors, center_points=middle or (3 if hard else 6 if k == 3 else 5)
+            ),
+            count,
+        ),
         "Il teste les extrêmes, le milieu et le centre de chaque plage, sans jamais en sortir : "
         "c'est ce qu'il faut pour trouver un optimum.",
         learns,
@@ -267,17 +282,22 @@ def _surface_candidates(
         can_repeat=False,
         quadratic=True,
     )
+    if hard:
+        composite.can_repeat = True
     if k == 2:
         return [composite]
     box = _Candidate(
         "Box-Behnken",
-        lambda _: box_behnken_design(factors, center_points=middle or 3),
+        lambda count: arrange(box_behnken_design(factors, center_points=middle or 3), count),
         "Il cherche un optimum sans jamais pousser tous les réglages à l'extrême en même temps.",
         learns,
         ["Il prévoit moins bien dans les coins, où plusieurs réglages sont à l'extrême."],
         can_repeat=False,
         quadratic=True,
     )
+    if hard:
+        box.can_repeat = True
+        return [box, composite] if needs.extremes_risky else [composite, box]
     return [box, composite, custom] if needs.extremes_risky else [composite, box, custom]
 
 
@@ -329,9 +349,28 @@ def _mixture_candidates(factors: list[FactorSpec], needs: StudyNeeds) -> list[_C
     ]
 
 
-def _detectable(design: DesignResult, factors: list[FactorSpec], config: AnalysisConfig) -> float:
-    """Plus petit effet visible, en multiples de la variation normale des mesures."""
-    if design.metadata.get("split_plot") or config.mixture_factors:
+def _detectable(
+    design: DesignResult, factors: list[FactorSpec], config: AnalysisConfig
+) -> tuple[float, float]:
+    """Plus petit effet visible, en multiples de la variation normale des mesures.
+
+    La seconde valeur concerne les facteurs difficiles à changer, s'il y en a.
+    """
+    missing = float("nan")
+    if design.metadata.get("split_plot"):
+        ratios = split_plot_detectable(design, factors, config)
+        hard = set(design.metadata["hard_factors"])
+        return (
+            max((ratio for name, ratio in ratios.items() if name not in hard), default=missing),
+            max((ratio for name, ratio in ratios.items() if name in hard), default=missing),
+        )
+    return _single_error_detectable(design, factors, config), missing
+
+
+def _single_error_detectable(
+    design: DesignResult, factors: list[FactorSpec], config: AnalysisConfig
+) -> float:
+    if config.mixture_factors:
         return float("nan")
     names = [factor.name for factor in factors]
     categorical = [factor.name for factor in factors if factor.kind == "categorical"]
@@ -365,17 +404,24 @@ def _make(
         deterministic=needs.simulation,
     )
 
-    def build(count: int) -> tuple[DesignResult, float] | None:
+    def build(count: int) -> tuple[DesignResult, tuple[float, float]] | None:
         try:
             design = candidate.build(count)
         except ValueError:
             # Ce plan n'existe pas pour ces facteurs : le suivant prend sa place.
             return None
-        return design, float("nan") if needs.simulation else _detectable(design, factors, config)
+        if needs.simulation:
+            return design, (float("nan"), float("nan"))
+        return design, _detectable(design, factors, config)
 
     made = build(candidate.replicates)
     if made is None:
         return None
+    if made[0].metadata.get("split_plot") and made[0].metadata["replicates"] == 2:
+        # Avec deux passages seulement, un réglage difficile ne montre que de très gros effets.
+        larger = build(3)
+        if larger is not None and len(larger[0].design) <= min(budget, 24):
+            made = larger
     if (
         needs.smallest_effect
         and needs.usual_variation
@@ -383,8 +429,9 @@ def _make(
         and not needs.simulation
     ):
         wanted = abs(needs.smallest_effect) / needs.usual_variation
-        for count in range(candidate.replicates + 1, 11):
-            if made[1] <= wanted or np.isnan(made[1]):
+        first = max(candidate.replicates, made[0].metadata.get("replicates", 1)) + 1
+        for count in range(first, 11):
+            if not max(ratio if np.isfinite(ratio) else 0.0 for ratio in made[1]) > wanted:
                 break
             larger = build(count)
             if larger is None or len(larger[0].design) > min(budget, 200):
@@ -400,7 +447,13 @@ def _make(
         "include_quadratic": candidate.quadratic,
     }
     return PlanOption(
-        candidate.title, design, config, candidate.reason, candidate.learns, list(candidate.limits), detectable
+        candidate.title,
+        design,
+        config,
+        candidate.reason,
+        candidate.learns,
+        list(candidate.limits),
+        *detectable,
     )
 
 
@@ -409,12 +462,24 @@ def advise_plan(factors: list[FactorSpec], needs: StudyNeeds | None = None) -> P
     needs = needs or StudyNeeds()
     if not factors:
         raise ValueError("Définissez au moins un facteur.")
+    if not needs.simulation and all(factor.hard_to_change for factor in factors):
+        raise ValueError(
+            "Tous vos facteurs sont difficiles à changer : il n'y a rien à regrouper. Décochez l'option "
+            "et refaites tous les réglages à chaque essai."
+        )
+    ignored_hard = needs.simulation and any(factor.hard_to_change for factor in factors)
+    if ignored_hard:
+        factors = [replace(factor, hard_to_change=False) for factor in factors]
     k = len(factors)
     numeric = all(factor.kind != "categorical" and len(factor.levels) in (0, 2) for factor in factors)
     two_level = all(len(factor.physical_levels()) == 2 for factor in factors)
     hard = any(factor.hard_to_change for factor in factors)
     restricted = bool(needs.constraints or needs.forbidden)
     notes: list[str] = []
+    if ignored_hard:
+        notes.append(
+            "Dans une simulation, aucun réglage n'est difficile à changer : les calculs ne sont pas regroupés."
+        )
     goal = needs.goal
 
     if goal == "formule":
@@ -441,10 +506,11 @@ def advise_plan(factors: list[FactorSpec], needs: StudyNeeds | None = None) -> P
             goal = "comprendre"
         if goal == "regler" and not any(factor.kind != "categorical" for factor in factors):
             goal = "comprendre"
-        if goal == "regler" and hard:
+        if goal == "regler" and hard and not (numeric and k > 1):
             notes.append(
-                "Avec un réglage difficile à changer, commencez par ce plan : il indique la bonne "
-                "direction. La recherche précise d'un optimum viendra ensuite."
+                "Avec un réglage difficile à changer et des facteurs en catégories ou à plusieurs "
+                "niveaux, commencez par ce plan : il indique la bonne direction. La recherche précise "
+                "d'un optimum viendra ensuite."
             )
             goal = "comprendre"
         if restricted:
@@ -503,7 +569,7 @@ def _several_level_candidates(factors: list[FactorSpec], needs: StudyNeeds) -> l
     if any(factor.hard_to_change for factor in factors) or total <= 36:
         def build(count: int) -> DesignResult:
             if any(factor.hard_to_change for factor in factors):
-                return split_plot_design(full_factorial(factors), factors, replicates=max(2, count))
+                return _grouped(full_factorial(factors), factors, count)
             return replicate_design(full_factorial(factors), count)
 
         candidates.append(
@@ -537,13 +603,35 @@ def _alternatives(best: PlanOption, options: list[PlanOption]) -> list[tuple[str
     return chosen
 
 
+def _hard_note(best: PlanOption, needs: StudyNeeds) -> str:
+    """Précision sur le réglage difficile, toujours moins bonne que sur les autres."""
+    ratio = best.detectable_hard
+    if needs.usual_variation:
+        size = f"de {ratio * needs.usual_variation:.3g}".replace(".", ",")
+    else:
+        size = f"d'environ {ratio:.1f} fois la variation normale des mesures".replace(".", ",")
+    text = (
+        f"Le réglage difficile se voit moins bien que les autres : il lui faut un effet {size}. Cette "
+        "estimation suppose que le refaire décale les mesures autant que leur variation normale."
+    )
+    if needs.smallest_effect and needs.usual_variation:
+        if ratio * needs.usual_variation > abs(needs.smallest_effect) * 1.001:
+            text += " C'est plus que l'effet recherché : ajoutez une répétition du plan si possible."
+    elif ratio > 4:
+        text += " Une répétition de plus améliorerait nettement ce point."
+    return text
+
+
 def _advice_notes(best: PlanOption, needs: StudyNeeds) -> list[str]:
     notes = []
     if best.design.metadata.get("split_plot"):
         notes.append(
-            "Les essais sont regroupés pour limiter les changements du réglage difficile. Chaque groupe "
-            "demande de refaire vraiment ce réglage."
+            f"Les essais sont regroupés en {best.design.metadata['whole_plots']} groupes pour limiter les "
+            "changements du réglage difficile. Chaque groupe demande de refaire vraiment ce réglage, même "
+            "si la valeur est la même que dans le groupe précédent."
         )
+        if np.isfinite(best.detectable_hard):
+            notes.append(_hard_note(best, needs))
     if needs.simulation:
         notes.append(
             "Les essais ne sont pas répétés, car un calcul relancé donne le même résultat. Gardez "
@@ -552,9 +640,10 @@ def _advice_notes(best: PlanOption, needs: StudyNeeds) -> list[str]:
     elif np.isfinite(best.detectable):
         ratio = best.detectable
         text = f"{ratio:.1f}".replace(".", ",")
+        others = " pour les réglages faciles à changer" if np.isfinite(best.detectable_hard) else ""
         if needs.usual_variation:
             seen = f"{ratio * needs.usual_variation:.3g}".replace(".", ",")
-            notes.append(f"Ce plan a de bonnes chances de montrer un effet d'au moins {seen}.")
+            notes.append(f"Ce plan a de bonnes chances de montrer un effet d'au moins {seen}{others}.")
             if needs.smallest_effect and ratio * needs.usual_variation > abs(needs.smallest_effect) * 1.001:
                 notes.append(
                     "C'est plus que l'effet recherché : il risque de passer inaperçu. Ajoutez des essais "
@@ -563,7 +652,7 @@ def _advice_notes(best: PlanOption, needs: StudyNeeds) -> list[str]:
         else:
             notes.append(
                 f"Ce plan a de bonnes chances de montrer un effet d'au moins {text} fois la variation "
-                "normale des mesures (écart-type)."
+                f"normale des mesures (écart-type){others}."
             )
     runs = 3
     if needs.simulation:

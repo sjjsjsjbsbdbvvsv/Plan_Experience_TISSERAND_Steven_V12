@@ -18,6 +18,7 @@ from doe import (
     mixture_design,
     plackett_burman,
     split_plot_design,
+    taguchi_design,
 )
 from doe.modeling import AnalysisConfig
 from doe.splitplot import setting_changes
@@ -104,14 +105,18 @@ def test_split_plot_changes_the_hard_factor_only_between_plots():
     ("make", "replicates", "message"),
     [
         (lambda f: full_factorial(f), 1, "au moins deux fois"),
-        (lambda f: definitive_screening(f), 2, "factoriels"),
-        (lambda f: fractional_factorial(f, runs=8, center_points=3), 2, "points centraux"),
     ],
 )
 def test_split_plot_refuses_what_it_cannot_analyse(make, replicates, message):
     factors = quantitative(4, hard=1)
     with pytest.raises(ValueError, match=message):
         split_plot_design(make(factors), factors, replicates=replicates)
+
+
+def test_split_plot_refuses_a_plan_with_nothing_to_group():
+    factors = quantitative(4, hard=2)
+    with pytest.raises(ValueError, match="rien à regrouper"):
+        split_plot_design(taguchi_design(factors, "L9"), factors)
 
 
 def test_d_optimal_finds_the_orthogonal_design_when_it_exists():

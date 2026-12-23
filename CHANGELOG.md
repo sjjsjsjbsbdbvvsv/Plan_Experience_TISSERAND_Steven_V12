@@ -13,6 +13,7 @@
 
 - Factoriel fractionnaire, Plackett-Burman, criblage définitif et repliement d'un plan.
 - Facteurs difficiles à changer : les essais sont regroupés et l'analyse utilise les deux erreurs du plan.
+- Ce regroupement fonctionne aussi avec les points centraux, les blocs, les plans composites, Box-Behnken, Taguchi et de criblage. Avec deux facteurs difficiles sur quatre, le plan composite est celui publié par Vining, Kowalski et Montgomery (2005).
 - Plans D-optimaux avec limites et combinaisons interdites, plans de mélange. Pas encore dans l'interface.
 
 ### Analyse
@@ -20,6 +21,8 @@
 - Les termes impossibles à séparer sont retirés et annoncés.
 - La courbure mesurée par les points centraux a son propre terme.
 - Plans sans répétition : méthode de Lenth.
+- Facteurs difficiles à changer, avec une mesure manquante ou des groupes inégaux : variances par REML et tests de Kenward-Roger, vérifiés avec R et deux études publiées.
+- Facteurs difficiles à changer : le conseil annonce séparément le plus petit effet visible du réglage difficile. Le contrôle des mesures et le manque d'ajustement ne confondent plus un décalage entre groupes avec une anomalie.
 - Choix des termes un par un ou tri automatique, transformation de la réponse, Box-Cox, covariables.
 - Nombre d'essais nécessaire, plus petit effet visible, signal/bruit et tableaux de réponse.
 - Résultats de simulation : aucune valeur p, erreur de prévision et points de vérification.

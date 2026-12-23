@@ -9,9 +9,10 @@ import numpy as np
 import pandas as pd
 from patsy import build_design_matrices, dmatrix
 from scipy import stats
-from statsmodels.regression.linear_model import OLS
+from statsmodels.regression.linear_model import OLS, RegressionResults
 
 from .lenth import LenthResult, lenth_analysis
+from .mixed import MixedFit, fit_mixed
 
 Term = tuple[str, ...]
 
@@ -49,16 +50,28 @@ class AnalysisConfig:
 
 @dataclass(slots=True)
 class SplitPlotErrors:
-    """Les deux erreurs d'un plan à parcelles divisées."""
+    """Les deux erreurs d'un plan à parcelles divisées.
+
+    ``mixed`` est rempli quand le plan n'est pas équilibré : chaque test mélange alors les
+    deux erreurs, avec ses propres degrés de liberté.
+    """
 
     whole_ms: float
     whole_df: int
     sub_ms: float
     sub_df: int
     plot_size: float
+    mixed: MixedFit | None = None
+
+    @property
+    def run_variance(self) -> float:
+        return self.mixed.run_variance if self.mixed is not None else self.sub_ms
 
     @property
     def plot_variance(self) -> float:
+        """Variance ajoutée par chaque nouveau réglage des facteurs difficiles."""
+        if self.mixed is not None:
+            return self.mixed.plot_variance
         if not np.isfinite(self.whole_ms):
             return np.nan
         return max(0.0, (self.whole_ms - self.sub_ms) / self.plot_size)
@@ -93,6 +106,7 @@ class DOEModelResult:
     design_info: Any = None
     covariance_sub: np.ndarray | None = None
     covariance_whole: np.ndarray | None = None
+    error_model: Any = None
 
     def _to_internal_prediction_frame(self, frame: pd.DataFrame) -> pd.DataFrame:
         missing = [factor for factor in self.factors if factor not in frame.columns]
@@ -136,6 +150,11 @@ class DOEModelResult:
                 mean_variance = np.einsum("ij,jk,ik->i", exog, self.covariance_sub, exog) * scale
                 observation_variance = mean_variance + scale / future_n
                 degrees = observation_degrees = np.full(len(mean), float(self.model.df_resid))
+        elif self.split_plot.mixed is not None:
+            mixed = self.split_plot.mixed
+            mean_variance, degrees = mixed.variance(exog)
+            # Un futur essai a sa propre parcelle : ses deux erreurs s'ajoutent.
+            observation_variance, observation_degrees = mixed.variance(exog, (1.0, 1.0 / future_n))
         elif self.split_plot.whole_df > 0 and self.split_plot.sub_df > 0:
             errors = self.split_plot
             sub = np.einsum("ij,jk,ik->i", exog, self.covariance_sub, exog) * errors.sub_ms
@@ -381,6 +400,7 @@ def _anova_row(source: str, square: float, df: int, error: float, error_df: floa
         "Carre_moyen": mean_square,
         "F": f_value,
         "p": float(stats.f.sf(f_value, df, error_df)) if usable else np.nan,
+        "DDL_erreur": error_df,
     }
 
 
@@ -405,6 +425,25 @@ def _split_plot_errors(result: OLS, plots: pd.Series) -> tuple[SplitPlotErrors, 
         plot_size=size,
     )
     return errors, indicator
+
+
+def _is_balanced(exog: np.ndarray, indicator: np.ndarray, shares: np.ndarray) -> bool:
+    """Vrai si chaque coefficient dépend d'une seule des deux erreurs, avec un test F exact."""
+    sizes = indicator.sum(axis=0)
+    if sizes.min() != sizes.max() or np.any((shares > 1e-8) & (shares < 1 - 1e-8)):
+        return False
+    basis, _ = np.linalg.qr(exog)
+    moved = indicator @ (indicator.T @ basis)
+    return bool(np.allclose(moved, basis @ (basis.T @ moved), atol=1e-8 * sizes.max()))
+
+
+def _within_plots(result: OLS, indicator: np.ndarray) -> RegressionResults:
+    """Même modèle, chaque réglage difficile ayant son propre niveau : reste l'erreur entre essais."""
+    exog = np.asarray(result.model.exog, dtype=float)
+    basis, _ = np.linalg.qr(exog)
+    remainder = indicator - basis @ (basis.T @ indicator)
+    left, singular, _ = np.linalg.svd(remainder, full_matrices=False)
+    return OLS(result.model.endog, np.column_stack([exog, left[:, singular > 1e-8]])).fit()
 
 
 def _lack_of_fit_table(
@@ -639,35 +678,47 @@ def fit_doe_model(
     else:
         coefficient_variance = np.full(len(params), np.nan)
         degrees = np.full(len(params), np.nan)
-    hard = set(config.hard_factors)
     whole_columns: set[int] = set()
-    if config.whole_plot_column and hard:
+    error_model = model
+    if config.whole_plot_column and config.hard_factors:
         split_plot, indicator = _split_plot_errors(model, internal["WholePlot"])
-        for text, term in retained:
-            if (term is not None and set(term) <= hard) or _BLOCK in text:
-                position = design_info.term_name_slices[text]
-                whole_columns.update(range(position.start, position.stop))
-        if not config.mixture_factors:
-            whole_columns.add(0)
-        if split_plot.whole_df > 0 and split_plot.sub_df > 0:
-            half = unscaled @ exog.T @ indicator
-            shared = half @ half.T / split_plot.plot_size
-            if split_plot.plot_variance > 0:
-                covariance_sub, covariance_whole = unscaled - shared, shared
-            else:
-                covariance_whole = np.zeros_like(shared)
-        else:
-            covariance_whole = np.zeros_like(unscaled)
-            warnings.append(
-                "Aucune conclusion fiable sur les facteurs difficiles à changer : chacun de leurs "
-                "réglages doit être refait au moins deux fois, après un vrai changement de réglage."
+        half = unscaled @ exog.T @ indicator
+        # Part de chaque coefficient qui se joue entre les réglages difficiles : 0, 1 ou un mélange.
+        size = split_plot.plot_size if split_plot.whole_df > 0 else indicator.sum(axis=0).mean()
+        shares = np.einsum("ij,ij->i", half, half) / np.diag(unscaled) / size
+        testable = split_plot.whole_df > 0 and split_plot.sub_df > 0
+        if split_plot.sub_df > 0:
+            error_model = _within_plots(model, indicator)
+        if testable and not _is_balanced(exog, indicator, shares):
+            split_plot.mixed = fit_mixed(exog, internal["Y"].to_numpy(dtype=float), indicator)
+        if split_plot.mixed is not None:
+            mixed = split_plot.mixed
+            params = mixed.params
+            model = RegressionResults(
+                model.model, pd.Series(params, index=design_info.column_names), unscaled
             )
-        is_whole = np.array([index in whole_columns for index in range(len(params))])
-        coefficient_variance = np.diag(unscaled) * np.where(
-            is_whole, split_plot.whole_ms, split_plot.sub_ms
-        )
-        degrees = np.where(is_whole, split_plot.whole_df, split_plot.sub_df).astype(float)
-        degrees[degrees <= 0] = np.nan
+            coefficient_variance, degrees = mixed.variance(np.eye(len(params)))
+            covariance_sub = covariance_whole = None
+        else:
+            whole_columns = set(np.flatnonzero(~(shares <= 1e-8)))
+            if testable:
+                shared = half @ half.T / split_plot.plot_size
+                if split_plot.plot_variance > 0:
+                    covariance_sub, covariance_whole = unscaled - shared, shared
+                else:
+                    covariance_whole = np.zeros_like(shared)
+            else:
+                covariance_whole = np.zeros_like(unscaled)
+                warnings.append(
+                    "Aucune conclusion fiable sur les facteurs difficiles à changer : chacun de leurs "
+                    "réglages doit être refait au moins deux fois, après un vrai changement de réglage."
+                )
+            is_whole = np.array([index in whole_columns for index in range(len(params))])
+            coefficient_variance = np.diag(unscaled) * np.where(
+                is_whole, split_plot.whole_ms, split_plot.sub_ms
+            )
+            degrees = np.where(is_whole, split_plot.whole_df, split_plot.sub_df).astype(float)
+            degrees[degrees <= 0] = np.nan
 
     coefficients = _coefficient_table(
         model, labels, np.sqrt(coefficient_variance), degrees, config.alpha
@@ -697,10 +748,25 @@ def fit_doe_model(
             continue
         position = design_info.term_name_slices[text]
         columns = list(range(position.start, position.stop))
+        if split_plot is not None and split_plot.mixed is not None:
+            # Les deux erreurs se mélangent : une somme de carrés seule ne mène plus au test F.
+            f_value, error_df = split_plot.mixed.f_test(columns)
+            rows.append(
+                {
+                    "Source": _display_name(text, display),
+                    "Somme_carres": np.nan,
+                    "DDL": len(columns),
+                    "Carre_moyen": np.nan,
+                    "F": f_value,
+                    "p": float(stats.f.sf(f_value, len(columns), error_df)),
+                    "DDL_erreur": error_df,
+                }
+            )
+            continue
         square = _sum_of_squares(model, columns)
         error, error_df = float(model.mse_resid) if residual_df > 0 else np.nan, residual_df
         if split_plot is not None:
-            whole = columns[0] in whole_columns
+            whole = not whole_columns.isdisjoint(columns)
             error = split_plot.whole_ms if whole else split_plot.sub_ms
             error_df = split_plot.whole_df if whole else split_plot.sub_df
         rows.append(_anova_row(_display_name(text, display), square, len(columns), error, error_df))
@@ -724,7 +790,11 @@ def fit_doe_model(
                 "p": np.nan,
             }
         )
-    anova = pd.DataFrame(rows, columns=["Source", "Somme_carres", "DDL", "Carre_moyen", "F", "p"])
+    columns = ["Source", "Somme_carres", "DDL", "Carre_moyen", "F", "p"]
+    if split_plot is not None:
+        # Chaque test a sa propre erreur : on montre sur combien de degrés de liberté il repose.
+        columns.append("DDL_erreur")
+    anova = pd.DataFrame(rows, columns=columns)
     lenth = None
     if residual_df <= 0:
         warnings.append(
@@ -747,7 +817,7 @@ def fit_doe_model(
         press = float(np.sum((residuals / (1.0 - leverage)) ** 2))
         predicted_r2 = 1.0 - press / total if total > 1e-12 else np.nan
     r_squared = 1.0 - float(residuals @ residuals) / total if total > 1e-12 else np.nan
-    mean_square_error = split_plot.sub_ms if split_plot is not None else (
+    mean_square_error = split_plot.run_variance if split_plot is not None else (
         float(model.mse_resid) if residual_df > 0 else np.nan
     )
     fit_statistics = {
@@ -776,10 +846,11 @@ def fit_doe_model(
         for name in (*names.values(), *(mapping[name] for name in extra))
         if name in internal.columns
     ]
-    lack_of_fit = _lack_of_fit_table(model, internal, replicate_columns, "Y")
+    lack_of_fit = _lack_of_fit_table(error_model, internal, replicate_columns, "Y")
     curvature = _curvature_test(internal, quantitative_internal, "Y")
-    if has_square:
+    if has_square or split_plot is not None:
         # Le modèle contient déjà la courbure : la signaler comme un manque serait faux.
+        # Avec deux erreurs, seul le terme de courbure du modèle est testé correctement.
         curvature = {**curvature, "available": False}
     if CURVATURE_LABEL in labels:
         line = coefficients[coefficients["Terme"] == CURVATURE_LABEL].iloc[0]
@@ -847,6 +918,7 @@ def fit_doe_model(
         design_info=design_info,
         covariance_sub=covariance_sub,
         covariance_whole=covariance_whole,
+        error_model=error_model,
     )
 
 

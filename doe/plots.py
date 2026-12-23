@@ -473,6 +473,28 @@ def influence_plot(result: DOEModelResult, diagnostics: DiagnosticResult) -> go.
     return figure
 
 
+def _split_plot_margin(
+    result: DOEModelResult,
+    data: pd.DataFrame,
+    factor: str,
+    summary: pd.DataFrame,
+    confidence: float,
+) -> pd.Series:
+    """Marge de chaque moyenne, avec l'erreur qui sert à comparer les niveaux de ce facteur."""
+    errors = result.split_plot
+    variance = errors.run_variance / summary["count"].clip(lower=1)
+    freedom = errors.sub_df
+    if factor in result.config.hard_factors:
+        # Les essais d'un même groupe partagent un seul réglage du facteur difficile.
+        plots = data.groupby(factor)[result.config.whole_plot_column]
+        weights = plots.apply(lambda values: float((values.value_counts(normalize=True) ** 2).sum()))
+        variance = variance + errors.plot_variance * weights.reindex(summary[factor]).to_numpy()
+        freedom = errors.whole_df
+    if freedom <= 0:
+        return pd.Series(np.nan, index=summary.index)
+    return stats.t.ppf(0.5 + confidence / 2, freedom) * np.sqrt(variance)
+
+
 def main_effects_plot(
     data: pd.DataFrame,
     factors: list[str],
@@ -496,6 +518,7 @@ def main_effects_plot(
     else:
         critical = stats.norm.ppf(0.5 + confidence / 2)
         pooled_mse = np.nan
+    errors = model_result.split_plot if model_result is not None else None
 
     for index, factor in enumerate(factors):
         row = index // columns + 1
@@ -506,7 +529,11 @@ def main_effects_plot(
             .agg(["mean", "std", "count"])
             .reset_index()
         )
-        if np.isfinite(pooled_mse):
+        if errors is not None:
+            summary["ci"] = _split_plot_margin(
+                model_result, data.dropna(subset=[response]), factor, summary, confidence
+            )
+        elif np.isfinite(pooled_mse):
             summary["ci"] = critical * np.sqrt(pooled_mse / summary["count"].clip(lower=1))
         else:
             summary["ci"] = critical * summary["std"] / np.sqrt(summary["count"].clip(lower=1))

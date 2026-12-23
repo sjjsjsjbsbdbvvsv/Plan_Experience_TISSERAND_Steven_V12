@@ -219,6 +219,9 @@ def conclude(
     else:
         confidence = RELIABLE
         reasons = ["Le modèle décrit bien les essais et prévoit bien ceux qu'on lui cache."]
+    unseen_hard = [name for name in result.config.hard_factors if name in not_seen]
+    if active and unseen_hard and result.split_plot is not None:
+        reasons.append(_hard_precision(result, unseen_hard))
     if not active:
         findings = ["Aucun réglage n'a d'effet démontré sur les essais réalisés."]
     return Conclusion(
@@ -230,6 +233,15 @@ def conclude(
         _next_step(result, active, bool(unclear), _is_curved(result), stop, simplified is None, bool(outliers)),
         active,
         simplified,
+    )
+
+
+def _hard_precision(result: DOEModelResult, names: list[str]) -> str:
+    """Rappelle qu'un facteur difficile à changer est jugé sur peu de réglages."""
+    count = result.clean_original[result.config.whole_plot_column].nunique()
+    listed = ", ".join(names)
+    return (
+        f"{listed} : seulement {count} réglages ont été refaits, donc seul un gros effet se verrait."
     )
 
 
@@ -297,7 +309,7 @@ def _doubts(
 
 def _far_from_model(result: DOEModelResult, diagnostic: DiagnosticResult) -> list[str]:
     """Essais aberrants, en tenant compte du nombre d'essais examinés (test de Bonferroni)."""
-    freedom = float(result.model.df_resid)
+    freedom = float((result.error_model or result.model).df_resid)
     if not diagnostic.available or freedom < 3 or result.config.deterministic:
         return []
     size = np.abs(diagnostic.influence["Residu_standardise"].to_numpy(dtype=float))
