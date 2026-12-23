@@ -39,7 +39,7 @@ from .conclusions import (
 )
 from .confirmation import ConfirmationAssessment
 from .diagnostics import DiagnosticResult
-from .formatting import measure_text, simulation_words, useful_digits
+from .formatting import distinct_digits, measure_text, simulation_words, useful_digits
 from .interactions import CLEAR, UNKNOWN, InteractionPair, analyze_interactions
 from .modeling import DOEModelResult, _plain_term
 from .optimization import ResponseGoal
@@ -679,10 +679,7 @@ def _prediction_step(
             prediction[["mean_ci_lower", "mean_ci_upper"]] = prediction["mean"]
         unit = units.get(response, "")
         mean, low, high = (float(prediction[name]) for name in ("mean", "obs_ci_lower", "obs_ci_upper"))
-        digits = useful_digits(result.clean_original[response])
-        # Une marge étroite demande des décimales de plus : « entre 23 et 23 » ne dit rien.
-        while digits < 6 and low < high and measure_text(low, digits) == measure_text(high, digits):
-            digits += 1
+        digits = distinct_digits(low, high, useful_digits(result.clean_original[response]))
         text = f"{response} : {measure_text(mean, digits)} {unit}".strip() + " attendu"
         if result.config.deterministic and np.isfinite([low, high]).all():
             text += (

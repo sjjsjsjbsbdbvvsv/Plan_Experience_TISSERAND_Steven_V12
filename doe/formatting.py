@@ -43,6 +43,13 @@ def useful_digits(values: Any) -> int:
     return max(0, min(written, 2 - int(np.floor(np.log10(spread)))))
 
 
+def distinct_digits(low: float, high: float, digits: int) -> int:
+    """Décimales qui séparent deux bornes proches : « entre 23 et 23 » ne dit rien."""
+    while digits < 6 and low < high and measure_text(low, digits) == measure_text(high, digits):
+        digits += 1
+    return digits
+
+
 def measure_text(value: float, digits: int) -> str:
     """``value`` avec ``digits`` décimales, ou en notation scientifique quand elle serait illisible."""
     if digits > 6 or abs(value) >= 1e6:

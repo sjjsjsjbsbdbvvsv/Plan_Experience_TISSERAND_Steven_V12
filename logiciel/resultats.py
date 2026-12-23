@@ -22,7 +22,7 @@ from doe import (
 )
 from doe.conclusions import CAREFUL, RELIABLE, _visible_terms, misses_an_effect
 from doe.designs import code_physical
-from doe.formatting import measure_text, useful_digits
+from doe.formatting import distinct_digits, measure_text, useful_digits
 from doe.interactions import CLEAR
 from doe.modeling import _term_p_values, fit_on_best_scale, inverse_transform
 from doe.optimization import prediction_bounds, score_settings
@@ -377,7 +377,7 @@ class Analysis:
                     {
                         "response": name,
                         "unit": response["unit"],
-                        "digits": self.digits(name),
+                        "digits": distinct_digits(low, high, self.digits(name)),
                         "doubt": self.doubt(name),
                         "mean": float(row["mean"]),
                         "low": low,

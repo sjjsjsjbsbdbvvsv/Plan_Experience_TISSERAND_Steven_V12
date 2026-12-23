@@ -66,6 +66,7 @@ def test_lightest_part_that_holds_is_found(session):
     grid = np.array(np.meshgrid(np.linspace(4, 8, 81), np.linspace(20, 40, 81), np.linspace(80, 120, 21))).reshape(3, -1)
     holds = (stress(*grid) <= 30) & (deflection(*grid) <= 6)
     assert best["reachable"] and not best["blocking"]
+    assert best["predictions"][0]["digits"] == 1  # entre 22,6 et 23,2, et non entre 23 et 23
     assert stress(*settings) <= 30 and deflection(*settings) <= 6
     assert mass(*settings) <= 1.02 * mass(*grid)[holds].min()
 
