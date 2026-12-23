@@ -90,7 +90,7 @@ ul.plain{padding-left:20px;display:grid;gap:6px}
 .group{border-left:4px solid var(--or);padding-left:12px}
 .dots{display:grid;grid-template-columns:repeat(auto-fill,minmax(46px,1fr));gap:6px}
 .dots button{padding:0;font-weight:600}.dots .full{background:var(--sky2);border-color:var(--blue)}
-.dots .skip{background:#fff;border-style:dashed;color:var(--mut)}
+.dots .skip{background:#fff;border-style:dashed}
 .broken{display:grid;gap:4px;padding:14px 18px;border:1px dashed var(--field);border-radius:10px}
 .dots [aria-current]{background:var(--or);border-color:var(--or)}
 .prog{height:8px;border-radius:4px;background:var(--sky2);overflow:hidden}.prog u{display:block;height:100%;background:var(--blue)}

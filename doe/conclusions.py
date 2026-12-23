@@ -279,7 +279,7 @@ def conclude(
     holds = _holds_without(result, outliers, visible) if outliers else False
     reasons, stop = _doubts(result, outliers, bool(active), simplified is not None)
     if outliers:
-        reasons.insert(1, _without_outliers(outliers, holds))
+        reasons.insert(1, _without_outliers(outliers, holds, bool(active)))
     if active and mixed:
         reasons.append(
             "Ce plan suppose que les facteurs n'interagissent pas : une forte interaction peut imiter "
@@ -306,7 +306,7 @@ def conclude(
         confidence = CAREFUL
     else:
         confidence = RELIABLE
-        reasons = ["Le modèle décrit bien les essais et prévoit bien ceux qu'on lui cache."]
+        reasons = ["Le modèle décrit bien les essais et prévoit correctement ceux qu'on lui cache."]
     unseen_hard = [name for name in result.config.hard_factors if name in not_seen]
     if active and unseen_hard and result.split_plot is not None:
         reasons.append(_hard_precision(result, unseen_hard))
@@ -375,9 +375,17 @@ def _leading(result: DOEModelResult) -> list[str]:
         name = f"la courbure de {term[0]}"
     else:
         name = f"l'interaction entre {term[0]} et {term[1]}"
+    p, alpha = p_values[term], result.config.alpha
+    # Trois décimales : une valeur juste au-dessus du seuil ne doit pas sembler égale à lui.
+    shown = f"p = {p:.3f}".replace(".", ",") if p >= 0.001 else "p < 0,001"
+    several = sum(len(item) > 1 for item in result.terms)
+    if p <= alpha and len(term) > 1 and several > 1:
+        shown += (
+            f". Le seuil est plus sévère, {french_number(alpha / several, 2)}, car {several} interactions ou "
+            "courbures sont testées à la fois"
+        )
     return [
-        f"Ce qui ressort le plus est {name}, mais ce n'est pas démontré (p = "
-        f"{french_number(p_values[term], 2)}). C'est une piste, pas un résultat."
+        f"Ce qui ressort le plus est {name}, mais ce n'est pas démontré ({shown}). C'est une piste, pas un résultat."
     ]
 
 
@@ -402,11 +410,13 @@ def _holds_without(result: DOEModelResult, outliers: list[str], visible: set[Ter
     return found is not None and before == {name for term in found for name in term}
 
 
-def _without_outliers(outliers: list[str], holds: bool) -> str:
-    who = "cet essai" if len(outliers) == 1 else "ces essais"
+def _without_outliers(outliers: list[str], holds: bool, any_effect: bool) -> str:
+    who, which = ("cet essai", "cette mesure") if len(outliers) == 1 else ("ces essais", "ces mesures")
+    if holds and not any_effect:
+        return f"Sans {who}, aucun réglage ne ressort non plus."
     if holds:
-        return f"Sans {who}, les mêmes réglages ressortent : la conclusion ne dépend pas de cette mesure."
-    return f"Sans {who}, les réglages retenus ne seraient pas les mêmes : cette mesure est à vérifier d'abord."
+        return f"Sans {who}, les mêmes réglages ressortent : la conclusion ne dépend pas de {which}."
+    return f"Sans {who}, les réglages retenus ne seraient pas les mêmes : vérifiez d'abord {which}."
 
 
 def _hard_precision(result: DOEModelResult, names: list[str]) -> str:

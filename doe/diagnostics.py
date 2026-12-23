@@ -236,7 +236,11 @@ def compute_diagnostics(result: DOEModelResult, alpha: float = 0.05) -> Diagnost
     count_flagged = int(influence_table["Alerte_globale"].sum())
     if count_flagged:
         messages.append(
-            f"{count_flagged} observation(s) sont influentes ou atypiques. Ne les supprimez pas automatiquement : recherchez une erreur de mesure ou une cause spéciale."
+            "Un essai pèse beaucoup sur le modèle ou s'écarte des autres. Ne le supprimez pas d'office : "
+            "cherchez d'abord une erreur de mesure ou une cause particulière."
+            if count_flagged == 1
+            else f"{count_flagged} essais pèsent beaucoup sur le modèle ou s'écartent des autres. Ne les supprimez "
+            "pas d'office : cherchez d'abord une erreur de mesure ou une cause particulière."
         )
 
     if result.fit_statistics.get("Condition_number", 0) > 1000:

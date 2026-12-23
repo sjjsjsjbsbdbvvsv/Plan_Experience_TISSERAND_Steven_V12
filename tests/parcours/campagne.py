@@ -175,7 +175,9 @@ def main() -> int:
     jobs = jobs[part - 1 :: parts]
     plans, refused, failures = 0, 0, []
     with ProcessPoolExecutor(options.processus) as pool:
-        for job, done, problem in pool.map(one_study, jobs):
+        for count, (job, done, problem) in enumerate(pool.map(one_study, jobs), start=1):
+            if count % 50 == 0:
+                print(f"{count} études sur {len(jobs)}", flush=True)
             plans += done
             refused += not done and not problem
             if problem:
