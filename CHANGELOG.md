@@ -1,5 +1,9 @@
 # Historique des évolutions
 
+## V13.2.2 : simulations avec un seul calcul au centre
+
+- Avec un plan de Box-Behnken ou un factoriel et un seul calcul au centre, une simulation donnait « Pas de conclusion possible ». L'erreur de prévision est maintenant mesurée sur les autres calculs, et le logiciel le dit. Sur une poutre calculée avec Creo Simulate, deux réglages non utilisés sont prévus à environ 1 % près.
+
 ## V13.2.1 : correctifs après la comparaison avec Minitab
 
 - Un centre arrondi (62 au lieu de 62,5), ou un réglage qui n'a que deux valeurs possibles, n'empêche plus de tester la courbure. Les chiffres rejoignent ceux de Minitab 22 sur l'étude de la catapulte du NIST. Les plans créés par le logiciel Windows n'étaient pas concernés.

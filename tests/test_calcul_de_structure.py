@@ -9,7 +9,9 @@ import pandas as pd
 import pytest
 
 from doe import ResponseGoal
+from doe.conclusions import RELIABLE, conclude
 from doe.confirmation import assess_confirmation
+from doe.diagnostics import compute_diagnostics
 from doe.formatting import simulation_words
 from doe.modeling import AnalysisConfig, fit_doe_model, fit_on_best_scale
 from doe.optimization import optimize_responses
@@ -230,3 +232,33 @@ def test_settings_beyond_the_target_are_ranked_by_predicted_value():
         aim = ResponseGoal("y", goal, 5 if goal == "maximize" else 10, 10, 15)
         found = optimize_responses({"y": model}, [aim], samples=500, top_n=1).iloc[0]
         assert found["x"] == expected
+
+
+BOX_BEHNKEN = [
+    *((a, b, 0.0) for a, b in product((-1.0, 1.0), repeat=2)),
+    *((a, 0.0, b) for a, b in product((-1.0, 1.0), repeat=2)),
+    *((0.0, a, b) for a, b in product((-1.0, 1.0), repeat=2)),
+    (0.0, 0.0, 0.0),
+]
+
+
+def test_single_center_does_not_prevent_a_conclusion():
+    # Poutre calculée une seule fois au centre : ce calcul fixe les courbures et ne peut pas être vérifié.
+    design = np.array(BOX_BEHNKEN)
+    height, width, length = 10 + 2 * design[:, 0], 25 + 5 * design[:, 1], 200 + 50 * design[:, 2]
+    names = ["Epaisseur", "Largeur", "Longueur"]
+    data = pd.DataFrame(design, columns=names).assign(Fleche=deflection(height, width, length))
+    config = AnalysisConfig(include_quadratic=True, deterministic=True)
+    result = fit_on_best_scale(data, response="Fleche", factors=names, config=config, model_units="coded")
+    assert result.config.transform == "log"
+    assert result.fit_statistics["R2_predit"] > 0.999
+    assert any("ne peut pas être vérifié" in text for text in result.warnings)
+    conclusion = conclude(result, compute_diagnostics(result))
+    assert conclusion.confidence == RELIABLE
+    assert {(name,) for name in names} <= set(conclusion.demonstrated)
+
+    # Avec de vrais essais, le R² prédit reste incalculable, comme dans les autres logiciels.
+    real = fit_doe_model(
+        data, response="Fleche", factors=names, config=AnalysisConfig(include_quadratic=True), model_units="coded"
+    )
+    assert np.isnan(real.fit_statistics["R2_predit"])

@@ -319,24 +319,41 @@ def fit_on_best_scale(data: pd.DataFrame, *, config: AnalysisConfig, **options: 
     return other if _log_scale_holds(result, values) else result
 
 
+def _checkable_runs(leverage: np.ndarray, config: AnalysisConfig) -> np.ndarray | None:
+    """Essais que les autres permettent de prévoir, ou ``None`` si l'erreur de prévision n'est pas mesurable.
+
+    En simulation, le centre n'est calculé qu'une fois et lui seul fixe les courbures : le modèle y passe
+    exactement. Les autres calculs suffisent alors à mesurer l'erreur. Avec de vrais essais, on s'en
+    tient à l'usage : pas de R² prédit.
+    """
+    checkable = 1.0 - leverage > 1e-10
+    return checkable if checkable.all() or (config.deterministic and np.sum(~checkable) == 1) else None
+
+
 def _log_scale_holds(result: DOEModelResult, values: np.ndarray) -> bool:
     """Vrai si l'échelle logarithme reste la meilleure quel que soit le calcul retiré.
 
     Avec 8 ou 9 calculs, ce choix peut tenir à un seul point, ou ne pas pouvoir se vérifier du tout.
     """
     exog = np.asarray(result.model.model.exog, dtype=float)
-    for removed in range(len(values)):
+    checkable = _checkable_runs(np.diag(exog @ np.linalg.pinv(exog)), result.config)
+    if checkable is None:
+        return False
+    for removed in np.flatnonzero(checkable):
         kept = np.arange(len(values)) != removed
         x, y = exog[kept], values[kept]
         if np.linalg.matrix_rank(x) < x.shape[1]:
             return False
         hat = x @ np.linalg.pinv(x)
-        free = 1.0 - np.diag(hat)
-        if np.any(free < 1e-10):
+        others = 1.0 - np.diag(hat) > 1e-10
+        # Retirer un calcul en rend parfois un autre invérifiable : la majorité doit rester contrôlée,
+        # et un seul degré de liberté ne suffit pas à comparer deux échelles.
+        if np.mean(others) <= 0.5 or len(y) - x.shape[1] < 2:
             return False
-        ordinary = (y - hat @ y) / free
+        free = 1.0 - np.diag(hat)[others]
+        ordinary = (y - hat @ y)[others] / free
         logs = np.log(y)
-        multiplicative = y - np.exp(logs - (logs - hat @ logs) / free)
+        multiplicative = y[others] - np.exp(logs[others] - (logs - hat @ logs)[others] / free)
         if not np.sum(multiplicative**2) < np.sum(ordinary**2):
             return False
     return True
@@ -922,15 +939,25 @@ def fit_doe_model(
     leverage = np.einsum("ij,jk,ik->i", exog, unscaled, exog)
     residuals = np.asarray(model.resid, dtype=float)
     press = predicted_r2 = np.nan
-    if residual_df > 0 and np.all(1.0 - leverage > 1e-10):
-        press = float(np.sum((residuals / (1.0 - leverage)) ** 2))
-        predicted_r2 = 1.0 - press / total if total > 1e-12 else np.nan
-    model_error = float(np.sqrt(press / len(y)))
+    checkable = _checkable_runs(leverage, config)
+    if residual_df > 0 and checkable is not None:
+        hidden_errors = residuals[checkable] / (1.0 - leverage[checkable])
+        press = float(np.sum(hidden_errors**2))
+        spread = total if checkable.all() else float(np.sum((y[checkable] - y[checkable].mean()) ** 2))
+        predicted_r2 = 1.0 - press / spread if spread > 1e-12 else np.nan
+        if not checkable.all():
+            warnings.append(
+                "Un calcul, seul de son genre dans ce plan, ne peut pas être vérifié par les autres. "
+                "L'erreur de prévision est mesurée sur tous les autres calculs."
+            )
+    model_error = float(np.sqrt(press / checkable.sum())) if np.isfinite(press) else np.nan
     prediction_error = model_error
     if np.isfinite(press) and config.transform not in _LINEAR_TRANSFORMS:
         # Même erreur, dans l'unité de la réponse.
-        hidden = inverse_transform(y - residuals / (1.0 - leverage), config.transform)
-        prediction_error = float(np.sqrt(np.mean((inverse_transform(y, config.transform) - hidden) ** 2)))
+        hidden = inverse_transform(y[checkable] - hidden_errors, config.transform)
+        prediction_error = float(
+            np.sqrt(np.mean((inverse_transform(y[checkable], config.transform) - hidden) ** 2))
+        )
     r_squared = 1.0 - float(residuals @ residuals) / total if total > 1e-12 else np.nan
     mean_square_error = split_plot.run_variance if split_plot is not None else (
         float(model.mse_resid) if residual_df > 0 else np.nan

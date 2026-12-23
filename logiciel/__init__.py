@@ -1,3 +1,3 @@
 """Logiciel Windows Plan d'Expérience : fenêtre, écrans et enregistrement des études."""
 
-VERSION = "13.2.1"
+VERSION = "13.2.2"
