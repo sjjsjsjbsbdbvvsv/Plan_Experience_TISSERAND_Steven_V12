@@ -26,6 +26,7 @@ from scipy import stats
 from .conclusions import french_number
 from .confirmation import ConfirmationAssessment
 from .diagnostics import DiagnosticResult
+from .formatting import measure_text, useful_digits
 from .interactions import CLEAR, InteractionPair
 from .modeling import DOEModelResult
 from .optimization import ResponseGoal
@@ -970,7 +971,7 @@ def optimum_chart(
         values = [table["mean"].to_numpy(dtype=float) for table in curves.values()]
         limits = _padded(np.concatenate([*values, [best]]), 0.1)
         y0 = top - header - (row + 1) * row_height + 16
-        name = f"{with_unit(response, units.get(response, ''))} : {french_number(best, 4)} prévu"
+        name = f"{with_unit(response, units.get(response, ''))} : {measure_text(best, useful_digits(result.clean_original[response]))} prévu"
         pen.text(0, y0 + high + 5, name, size=NORMAL, bold=True, width=width * 0.6)
         if goal is not None and limits[0] <= goal.target <= limits[1]:
             pen.text(

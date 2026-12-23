@@ -65,7 +65,7 @@ from .usefulness import LIKELY_SMALL, TOO_SMALL
 MARGIN = 1.6 * cm
 WIDTH = A4[0] - 2 * MARGIN
 _MOST_ROWS = 200
-_NUMBERS_AS_TEXT = {"p", "But atteint"}
+_NUMBERS_AS_TEXT = {"p", "But atteint", "Prévision"}
 
 
 def dataframe_to_excel_bytes(sheets: dict[str, pd.DataFrame]) -> bytes:
@@ -627,7 +627,9 @@ def _optimum_step(
             "Réponse": with_unit(name, units.get(name, "")),
             "But": words[goals[name].goal] if name in goals else "–",
             "Valeur visée": float(goals[name].target) if name in goals else np.nan,
-            "Prévision": float(best[f"Prediction_{name}"]),
+            "Prévision": measure_text(
+                float(best[f"Prediction_{name}"]), useful_digits(models[name].clean_original[name])
+            ),
             "But atteint": _percent(float(best[f"Desirabilite_{name}"])) if scored else "",
         }
         for name in responses
