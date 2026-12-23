@@ -1,4 +1,4 @@
-﻿; Installateur Windows. Construction : ISCC /DVersion=13.3.0 installateur\plan_experience.iss
+﻿; Installateur Windows. Construction : ISCC /DVersion=13.3.1 installateur\plan_experience.iss
 ; Installe pour l'utilisateur seul : aucun droit d'administrateur n'est demandé.
 #ifndef Version
   #error Donnez la version avec /DVersion=

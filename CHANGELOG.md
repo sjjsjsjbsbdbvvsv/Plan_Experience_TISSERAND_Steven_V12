@@ -1,5 +1,10 @@
 # Historique des évolutions
 
+## V13.3.1 : prévisions impossibles
+
+- En simulation, une contrainte ou une masse n'est plus prévue sous zéro quand une échelle multiplicative prévoit aussi bien. Sur une planche calculée avec Creo Simulate, la contrainte était prévue à -12 % de la limite, elle l'est maintenant à 79 %, pour 84 % dans Creo.
+- Si une prévision descend quand même sous zéro alors que toutes les mesures sont positives, elle est marquée « À confirmer » et la confiance baisse en simulation.
+
 ## V13.3.0 : formation
 
 - Nouvelle entrée « Formation » : trois leçons à essayer, d'une poutre à une équerre, qui s'ouvrent sans Internet.

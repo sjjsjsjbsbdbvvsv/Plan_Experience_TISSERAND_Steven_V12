@@ -584,6 +584,11 @@ def _doubts(
     elif not np.isfinite(predicted) and result.lenth is None:
         runs = "calculs" if simulated else "essais"
         reasons.append(f"Ces {runs} ne permettent pas de vérifier si le modèle sait prévoir.")
+    if simulated and result.predicts_below_zero():
+        reasons.append(
+            "Le modèle prévoit des valeurs négatives à certains réglages, alors que tous vos calculs donnent "
+            "des valeurs positives."
+        )
     if _is_curved(result):
         reasons.append("La réponse est courbe entre les extrêmes : le modèle se trompe au milieu des plages.")
     if misses_an_effect(result):

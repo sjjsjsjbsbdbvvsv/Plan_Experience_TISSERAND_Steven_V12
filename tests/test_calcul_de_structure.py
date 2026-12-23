@@ -278,3 +278,65 @@ def test_corner_never_visited_by_the_plan_is_noticed():
             factor_metadata={name: {"low": 100, "high": 200} for name in names},
         )  # fmt: skip
         assert result.beyond_runs(150 + 50 * corner).tolist() == expected
+
+
+def planks():
+    """Contrainte d'une planche, en 1/épaisseur², pour cinq cœurs. Le maillage fait varier un peu les valeurs."""
+    cores = {"Plein": 45.0, "Triangle": 260.0, "Carré": 270.0, "Hexagone": 370.0, "Octogone": 290.0}
+    waves = np.sin(np.arange(15) * 2.3)
+    rows = [
+        (code, core, value * (45 / (45 + 15 * code)) ** 2 * (1 + 0.06 * waves[3 * i + j]))
+        for i, (core, value) in enumerate(cores.items())
+        for j, code in enumerate((-1.0, 0.0, 1.0))
+    ]
+    return pd.DataFrame(rows, columns=["Épaisseur", "Cœur", "Contrainte"])
+
+
+def test_scale_never_predicts_below_zero_when_the_logarithm_does_as_well():
+    options = {
+        "response": "Contrainte",
+        "factors": ["Épaisseur", "Cœur"],
+        "categorical_factors": ["Cœur"],
+        "config": AnalysisConfig(include_quadratic=True, deterministic=True),
+        "model_units": "coded",
+        "factor_metadata": {"Épaisseur": {"low": 30, "high": 60}},
+    }
+    data = planks()
+    ordinary = fit_doe_model(data, **options)
+    assert ordinary.predicts_below_zero()
+    assert any("valeurs négatives" in reason for reason in conclude(ordinary, compute_diagnostics(ordinary)).confidence_reasons)
+    chosen = fit_on_best_scale(data, **options)
+    assert chosen.transform == "log"
+    assert not chosen.predicts_below_zero()
+    # Une mesure qui descend vraiment sous zéro ne déclenche rien.
+    signed = data.assign(Contrainte=data["Contrainte"] - 200)
+    assert not fit_doe_model(signed, **options).predicts_below_zero()
+
+
+def test_impossible_prediction_is_never_shown_as_safe(session, monkeypatch):
+    """Quand le logarithme n'est pas retenu, l'écran avertit au lieu d'annoncer une limite tenue."""
+    import logiciel.resultats as screens
+
+    monkeypatch.setattr(screens, "fit_on_best_scale", fit_doe_model)
+    session.do_new()
+    session.do_describe(
+        {
+            "name": "Planche",
+            "factors": [
+                {"name": "Épaisseur", "unit": "mm", "low": 30, "high": 60},
+                {"name": "Cœur", "kind": "categorical", "levels": "Plein, Triangle, Carré, Hexagone, Octogone"},
+            ],
+            "responses": [limit("Contrainte", "MPa", high=100)],
+            "needs": {"goal": "regler", "simulation": True},
+        }
+    )
+    session.do_choose(0)
+    values = {"Plein": 45.0, "Triangle": 260.0, "Carré": 270.0, "Hexagone": 370.0, "Octogone": 290.0}
+    for index, run in enumerate(session.study["runs"]):
+        thickness, core = run["settings"]
+        session.do_measure(index, [repr(values[core] * (45 / float(thickness)) ** 2)], confirmed=True)
+    grid = [{"Épaisseur": h, "Cœur": "Plein"} for h in range(30, 61, 2)]
+    items = [session.do_predict(settings)["predictions"][0] for settings in grid]
+    impossible = [item for item in items if item["low"] <= 0]
+    assert impossible
+    assert all("sous zéro" in item["doubt"] for item in impossible)

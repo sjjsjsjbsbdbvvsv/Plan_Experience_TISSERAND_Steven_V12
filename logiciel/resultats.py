@@ -533,10 +533,24 @@ class Analysis:
             return f"Ces {new}s ne permettent pas de vérifier si le modèle sait prévoir."
         if misses_an_effect(result):
             return "Le modèle ne suit pas assez bien les mesures. L'écart réel peut être plus grand que prévu ici."
+        if settings is not None and self._below_zero(result, result.predict_physical(settings, ALPHA)).any():
+            return (
+                "La prévision descend sous zéro, alors que toutes vos mesures sont positives. Si cette mesure "
+                "ne peut pas être négative, le modèle se trompe ici."
+            )
         # Avec de vrais essais, l'intervalle s'élargit déjà loin du centre.
         if result.config.deterministic and settings is not None and result.beyond_runs(settings).any():
             return "Ce réglage est dans un coin que le plan n'a pas calculé. L'écart réel peut être plus grand que prévu ici."
         return ""
+
+    @staticmethod
+    def _below_zero(result: Any, row: pd.DataFrame) -> np.ndarray:
+        """Prévisions sous zéro pour une mesure toujours positive, marge comprise en simulation."""
+        if not result.always_positive():
+            return np.zeros(len(row), dtype=bool)
+        # Avec de vrais essais, un large intervalle descend souvent sous zéro sans que le modèle soit faux.
+        lowest = prediction_bounds(result, row)[0] if result.config.deterministic else row["mean"].to_numpy()
+        return lowest <= 0
 
     def _trusted(self, response: str) -> bool:
         predicted = self.models[response].fit_statistics.get("R2_predit", np.nan)
@@ -590,7 +604,7 @@ class Analysis:
             mean = row["mean"].to_numpy()
             lower, upper = prediction_bounds(model, row)
             inside = (mean >= low) & (mean <= high)
-            safe = (lower >= low) & (upper <= high)
+            safe = (lower >= low) & (upper <= high) & ~self._below_zero(model, row)
             state = np.minimum(state, np.where(~inside, 0, np.where(safe, 2, 1)))
         return plain(
             {

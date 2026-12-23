@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field, replace
-from itertools import combinations
+from itertools import combinations, product
 from typing import Any
 
 import numpy as np
@@ -173,6 +173,32 @@ class DOEModelResult:
         asked = self.physical_to_model(frame[self.factors])[names].to_numpy(dtype=float)
         return np.sum(asked**2, axis=1) > 1.02 * np.max(np.sum(done**2, axis=1))
 
+    def always_positive(self) -> bool:
+        """Toutes les mesures sont positives : une masse, une contrainte ou une durée, le plus souvent."""
+        return bool(self.clean_original[self.response].min() > 0)
+
+    def predicts_below_zero(self) -> bool:
+        """Le modèle annonce une valeur nulle ou négative là où il a des essais, sans qu'aucune mesure le soit."""
+        if self.model_units != "coded" or self.config.mixture_factors or not self.always_positive():
+            return False
+        numbers = self.quantitative_factors
+        levels = [
+            (-1.0, -0.5, 0.0, 0.5, 1.0) if name in numbers else tuple(self.clean_original[name].unique())
+            for name in self.factors
+        ]
+        if np.prod([float(len(choices)) for choices in levels]) <= 5000:
+            grid = pd.DataFrame(list(product(*levels)), columns=self.factors)
+        else:
+            rng = np.random.default_rng(0)
+            grid = pd.DataFrame(
+                {name: rng.choice(choices, 5000) for name, choices in zip(self.factors, levels, strict=True)}
+            )
+        if numbers:
+            # Au-delà des essais, une valeur négative ne dit rien du modèle là où il sert.
+            reach = np.sum(self.clean_original[numbers].to_numpy(dtype=float) ** 2, axis=1).max()
+            grid = grid[np.sum(grid[numbers].to_numpy(dtype=float) ** 2, axis=1) <= 1.02 * reach]
+        return bool((self.predict(grid)["mean"] <= 0).any())
+
     def likely_range(self, mean: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Où le vrai calcul devrait tomber, d'après l'erreur du modèle sur les calculs qu'on lui cache.
 
@@ -323,6 +349,10 @@ def fit_on_best_scale(data: pd.DataFrame, *, config: AnalysisConfig, **options: 
     if not config.deterministic or np.min(values) <= 0 or not error > 1e-6 * np.ptp(values):
         return result
     other = fit_doe_model(data, config=replace(config, transform="log"), **options)
+    if result.predicts_below_zero():
+        # L'échelle ordinaire annonce des valeurs que la réponse ne prend jamais : à erreur égale ou plus
+        # faible, le logarithme est préféré, sans exiger un gain net. Un seul degré de liberté ne compare rien.
+        return other if result.model.df_resid >= 2 and other.fit_statistics["Erreur_prevision"] <= error else result
     # En dessous de 20 % de gain, on garde l'échelle ordinaire, plus simple à lire.
     if not other.fit_statistics["Erreur_prevision"] < 0.8 * error:
         return result
