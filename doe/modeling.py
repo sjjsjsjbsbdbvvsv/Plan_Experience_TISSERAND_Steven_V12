@@ -314,7 +314,32 @@ def fit_on_best_scale(data: pd.DataFrame, *, config: AnalysisConfig, **options: 
         return result
     other = fit_doe_model(data, config=replace(config, transform="log"), **options)
     # En dessous de 20 % de gain, on garde l'échelle ordinaire, plus simple à lire.
-    return other if other.fit_statistics["Erreur_prevision"] < 0.8 * error else result
+    if not other.fit_statistics["Erreur_prevision"] < 0.8 * error:
+        return result
+    return other if _log_scale_holds(result, values) else result
+
+
+def _log_scale_holds(result: DOEModelResult, values: np.ndarray) -> bool:
+    """Vrai si l'échelle logarithme reste la meilleure quel que soit le calcul retiré.
+
+    Avec 8 ou 9 calculs, ce choix peut tenir à un seul point, ou ne pas pouvoir se vérifier du tout.
+    """
+    exog = np.asarray(result.model.model.exog, dtype=float)
+    for removed in range(len(values)):
+        kept = np.arange(len(values)) != removed
+        x, y = exog[kept], values[kept]
+        if np.linalg.matrix_rank(x) < x.shape[1]:
+            return False
+        hat = x @ np.linalg.pinv(x)
+        free = 1.0 - np.diag(hat)
+        if np.any(free < 1e-10):
+            return False
+        ordinary = (y - hat @ y) / free
+        logs = np.log(y)
+        multiplicative = y - np.exp(logs - (logs - hat @ logs) / free)
+        if not np.sum(multiplicative**2) < np.sum(ordinary**2):
+            return False
+    return True
 
 
 def _satterthwaite(first: np.ndarray, first_df: int, second: np.ndarray, second_df: int) -> np.ndarray:

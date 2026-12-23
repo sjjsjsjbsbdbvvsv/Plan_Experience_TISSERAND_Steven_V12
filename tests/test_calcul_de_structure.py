@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+from itertools import product
+
 import numpy as np
+import pandas as pd
 import pytest
 
 from doe import ResponseGoal
 from doe.confirmation import assess_confirmation
 from doe.formatting import simulation_words
+from doe.modeling import AnalysisConfig, fit_doe_model, fit_on_best_scale
+from doe.optimization import optimize_responses
 from logiciel.dossier import write_story
 from logiciel.etude import Library
 from logiciel.serveur import Session
@@ -195,3 +200,33 @@ def test_same_settings_with_different_results_are_reported():
     assert not any("mêmes réglages" in text for text in fit_simulation(grid, values, list("AB")).confidence_reasons)
     values[12] += 3
     assert any("maillage a changé" in text for text in fit_simulation(grid, values, list("AB")).confidence_reasons)
+
+
+def _simulated(design: np.ndarray, values: np.ndarray, *, quadratic: bool):
+    names = [f"x{i}" for i in range(design.shape[1])]
+    data = pd.DataFrame(design, columns=names).assign(y=values)
+    config = AnalysisConfig(include_interactions=False, include_quadratic=quadratic, deterministic=True)
+    return fit_on_best_scale(data, response="y", factors=names, config=config, model_units="coded")
+
+
+def test_log_scale_needs_to_hold_without_any_single_run():
+    design = np.array(list(product((-1.0, 0.0, 1.0), repeat=2)))
+    law = np.exp(1 + 1.2 * design[:, 0] - 0.9 * design[:, 1])
+    assert _simulated(design, law, quadratic=False).config.transform == "log"
+    # Quatre calculs pour trois coefficients : sans l'un d'eux, plus rien ne vérifie le choix.
+    corners = np.array(list(product((-1.0, 1.0), repeat=2)))
+    few = np.exp(1 + 1.2 * corners[:, 0] - 0.9 * corners[:, 1])
+    assert _simulated(corners, few, quadratic=False).config.transform != "log"
+
+
+def test_settings_beyond_the_target_are_ranked_by_predicted_value():
+    x = np.linspace(-1, 1, 9)
+    data = pd.DataFrame({"x": x, "y": 10 + 5 * x})
+    model = fit_doe_model(
+        data, response="y", factors=["x"], config=AnalysisConfig(include_quadratic=False), model_units="coded"
+    )
+    for goal, expected in (("maximize", 1.0), ("minimize", -1.0)):
+        # Cible facile : la moitié de la plage la dépasse déjà.
+        aim = ResponseGoal("y", goal, 5 if goal == "maximize" else 10, 10, 15)
+        found = optimize_responses({"y": model}, [aim], samples=500, top_n=1).iloc[0]
+        assert found["x"] == expected

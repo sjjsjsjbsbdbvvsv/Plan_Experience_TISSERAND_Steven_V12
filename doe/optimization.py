@@ -188,6 +188,7 @@ def _score(
     scored = candidates.copy()
     excess = np.zeros(len(scored))
     room = np.full(len(scored), np.inf)
+    gain = np.zeros(len(scored))
     weighted_log = np.zeros(len(scored))
     total_importance = 0.0
     for goal in goals:
@@ -201,6 +202,8 @@ def _score(
             if goal.cautious:
                 low, high = prediction_bounds(model, table)
             room = np.minimum(room, np.minimum(low - goal.lower, goal.upper - high) / spread)
+        elif goal.goal != "target":
+            gain += (mean if goal.goal == "maximize" else -mean) / spread
         excess += (_excess(low, high, goal) / spread) ** 2
         scored[f"Prediction_{goal.response}"] = mean
         scored[f"Desirabilite_{goal.response}"] = desirability
@@ -209,6 +212,7 @@ def _score(
         total_importance += importance
     scored["Desirabilite_globale"] = np.exp(weighted_log / total_importance)
     scored["Depassement"] = np.sqrt(excess)
+    scored["Gain"] = gain
     scored["Marge"] = np.where(np.isfinite(room), room, 0.0)
     return scored
 
@@ -224,9 +228,14 @@ def prediction_bounds(model: DOEModelResult, table: pd.DataFrame) -> tuple[np.nd
 
 
 def _best_first(scored: pd.DataFrame) -> pd.DataFrame:
-    """D'abord les limites, puis les objectifs, puis la distance aux limites."""
+    """D'abord les limites, puis les objectifs, puis la distance aux limites.
+
+    Au-delà des cibles, la désirabilité ne bouge plus : la valeur prévue départage alors les réglages.
+    """
     return scored.sort_values(
-        ["Depassement", "Desirabilite_globale", "Marge"], ascending=[True, False, False], kind="stable"
+        ["Depassement", "Desirabilite_globale", "Gain", "Marge"],
+        ascending=[True, False, False, False],
+        kind="stable",
     )
 
 
