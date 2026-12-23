@@ -438,6 +438,17 @@ class Analysis:
             }
         )
 
+    def confirmations(self, values: dict[str, list[Any]]) -> dict[str, Any]:
+        """Essais de confirmation déjà faits au réglage conseillé, pour le rapport."""
+        answers = {}
+        for response in self.study["responses"]:
+            name = response["name"]
+            measured = [value for value in values.get(name, []) if value is not None]
+            if measured:
+                expected = self.predict(self.best()["settings"], len(measured))
+                answers[name] = _assess(measured, next(x for x in expected if x["response"] == name))
+        return answers
+
     def confirm(self, settings: dict[str, Any], values: dict[str, list[Any]]) -> list[dict[str, Any]]:
         """Compare des essais de confirmation à la prévision pour leur moyenne."""
         answers = []
@@ -449,12 +460,7 @@ class Analysis:
             expected = next(item for item in self.predict(settings, size) if item["response"] == name)
             answer = {"response": name, "unit": response["unit"], "count": len(measured), **expected}
             if measured:
-                check = assess_confirmation(
-                    measured,
-                    predicted_mean=expected["mean"],
-                    prediction_low=expected["low"],
-                    prediction_high=expected["high"],
-                )
+                check = _assess(measured, expected)
                 low, high = _limits(response)
                 answer |= {
                     "observed": check.observed_mean,
@@ -464,6 +470,15 @@ class Analysis:
                 }
             answers.append(plain(answer))
         return answers
+
+
+def _assess(measured: list[float], expected: dict[str, Any]) -> Any:
+    return assess_confirmation(
+        measured,
+        predicted_mean=expected["mean"],
+        prediction_low=expected["low"],
+        prediction_high=expected["high"],
+    )
 
 
 def has_limit(response: dict[str, Any]) -> bool:

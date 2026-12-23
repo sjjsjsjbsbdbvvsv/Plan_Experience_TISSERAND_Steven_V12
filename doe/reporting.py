@@ -564,20 +564,23 @@ def _optimum_step(
         "maximize": "Le plus haut possible",
         "target": "Au plus près",
     }
+    # Sans note de désirabilité, le tableau s'en tient aux prévisions.
+    scored = all(f"Desirabilite_{name}" in best for name in responses)
     rows = [
         {
             "Réponse": with_unit(name, units.get(name, "")),
             "But": words[goals[name].goal] if name in goals else "–",
             "Valeur visée": float(goals[name].target) if name in goals else np.nan,
             "Prévision": float(best[f"Prediction_{name}"]),
-            "But atteint": _percent(float(best[f"Desirabilite_{name}"])),
+            "But atteint": _percent(float(best[f"Desirabilite_{name}"])) if scored else "",
         }
         for name in responses
     ]
     if rows:
         table = pd.DataFrame(rows)
-        parts += write.table(table if goals else table.drop(columns=["But", "Valeur visée"]))
-    if len(responses) > 1:
+        unused = [*([] if goals else ["But", "Valeur visée"]), *([] if scored else ["But atteint"])]
+        parts += write.table(table.drop(columns=unused))
+    if scored and len(responses) > 1:
         share = _percent(float(best["Desirabilite_globale"]))
         parts.append(write.say(f"Compromis entre toutes les réponses : {share} du but atteint."))
     return parts

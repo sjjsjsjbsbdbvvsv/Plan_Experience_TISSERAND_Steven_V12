@@ -378,19 +378,6 @@ HTML.rapport = async () => {
 <div class="two"><div class="stack"><h2>Rapport PDF</h2><p>Conclusions, tableau d'ANOVA, graphiques, réglage conseillé, confirmation et liste des essais.</p><div><button class="go" data-export="pdf">Créer le rapport PDF</button></div></div>
 <div class="stack"><h2>Fichier Excel</h2><p>Les essais et leurs mesures, dans l'ordre de réalisation.</p><div><button data-export="excel">Créer le fichier Excel</button></div></div></div><p id="done" role="status"></p></div>`;
 };
-async function pictures() {
-  const images = {}, holder = document.createElement("div");
-  holder.style.cssText = "position:absolute;left:-9999px;width:900px"; document.body.append(holder);
-  try {
-    for (const [i, r] of state.study.responses.entries()) {
-      const R = await api("results", { response: r.name }), q = state.study.factors.filter(x => x.kind === "quantitative");
-      const figs = { pareto: R.effects.pareto, main: R.effects.main, observed: R.check.observed }, two = topTwo(R);
-      if (q.length > 1) figs.contour = await api("surface", { response: r.name, first: two[0], second: two[1], settings: best.settings, kind: "contour" });
-      for (const [k, fig] of Object.entries(figs)) images[`${i}.${k}`] = await Plotly.toImage({ data: fig.data, layout: { ...fig.layout, width: 900, paper_bgcolor: "white" } }, { format: "png", width: 900, height: fig.layout.height || 480, scale: 1.6 });
-    }
-  } finally { holder.remove(); }
-  return images;
-}
 
 /* Actions ---------------------------------------------------------------- */
 const CLICK = {
@@ -409,7 +396,7 @@ const CLICK = {
   export: async b => {
     b.disabled = true;
     try {
-      const a = await api("export", { kind: b.dataset.export, images: b.dataset.export === "pdf" ? await pictures() : null }), d = $("#done");
+      const a = await api("export", { kind: b.dataset.export }), d = $("#done");
       if (d) d.innerHTML = nice(`« ${esc(a.name)} » est enregistré. <button class="link" data-show="export">Ouvrir le fichier</button> <button class="link" data-show="folder">Ouvrir le dossier</button>`); else { toast(`« ${a.name} » est enregistré dans vos documents.`); await api("show", { target: "export" }); }
     } finally { b.disabled = false; }
   },

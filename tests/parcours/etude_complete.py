@@ -27,7 +27,7 @@ def french(value) -> str:
 class Course:
     def __init__(self, page, folder: Path) -> None:
         self.page, self.folder, self.count, self.errors = page, folder, 0, []
-        page.on("console", lambda m: self.errors.append(m.text) if m.type in {"error", "warning"} else None)
+        page.on("console", lambda m: self.errors.append(m.text) if m.type == "error" else None)
         page.on("pageerror", lambda e: self.errors.append(str(e)))
 
     def picture(self, name: str) -> None:

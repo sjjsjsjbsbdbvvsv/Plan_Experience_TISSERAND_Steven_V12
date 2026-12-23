@@ -31,6 +31,7 @@ analysis = Analysis(
         (str(ROOT / "logiciel" / "web"), "logiciel/web"),
         (str(ROOT / "logiciel" / "exemples"), "logiciel/exemples"),
         (str(ROOT / "logiciel" / "mini-cours.json"), "logiciel"),
+        (str(ROOT / "doe" / "ressources"), "doe/ressources"),
         *collect_data_files("plotly", includes=["package_data/*", "validators/*.json"]),
     ],
     hiddenimports=[*collect_submodules("doe"), *collect_submodules("logiciel")],

@@ -409,6 +409,12 @@ def design_of(study: dict[str, Any]) -> DesignResult:
     return DesignResult(table, table, study["plan"]["metadata"])
 
 
+def safe_name(title: str) -> str:
+    """Nom de fichier accepté par Windows."""
+    name = " ".join(re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", title).split())[:60].strip(" .")
+    return f"Étude {name}" if re.fullmatch(r"(?i)(con|prn|aux|nul|com\d|lpt\d)(\..*)?", name) else name or "Étude"
+
+
 class Library:
     """Études enregistrées, une par fichier."""
 
@@ -426,11 +432,22 @@ class Library:
         return self.studies / name
 
     def new_name(self, title: str) -> str:
-        base = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", title).strip(" .")[:60] or "Étude"
+        base = safe_name(title)
         name, count = base, 2
         while (self.studies / f"{name}{EXTENSION}").exists():
             name, count = f"{base} ({count})", count + 1
         return f"{name}{EXTENSION}"
+
+    def rename(self, name: str, title: str) -> str:
+        """Le fichier suit le nom de l'étude. En cas d'échec, l'ancien nom reste valable."""
+        if self.path(name).stem.removesuffix(".etude") == safe_name(title):
+            return name
+        new = self.new_name(title)
+        try:
+            self.path(name).rename(self.path(new))
+        except OSError:
+            return name
+        return new
 
     def save(self, name: str, study: dict[str, Any]) -> None:
         try:

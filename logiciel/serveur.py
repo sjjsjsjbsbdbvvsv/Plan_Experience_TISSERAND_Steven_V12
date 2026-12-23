@@ -140,6 +140,8 @@ class Session:
             study.update(simplified={}, confirmation=None)
         if [r["name"] for r in old["responses"]] != [r["name"] for r in study["responses"]]:
             study.update(simplified={}, confirmation=None)
+        if old["name"] != study["name"]:
+            self.file = self.library.rename(self.file, study["name"])
         return self._change(study)
 
     def do_advice(self) -> dict[str, Any]:
@@ -293,22 +295,16 @@ class Session:
             self._change(study)
         return {"checks": checks, "undo": len(self.past)}
 
-    def do_export(self, kind: str, images: dict[str, str] | None = None) -> dict[str, Any]:
+    def do_export(self, kind: str) -> dict[str, Any]:
         study = self._current()
         if not study["runs"]:
             raise UserError("Choisissez d'abord un plan.")
-        base = (self.file or "Étude").removesuffix(study_tools.EXTENSION)
+        base = study_tools.safe_name(study["name"])
         if kind == "excel":
             path, content = self.library.folder / f"{base}.xlsx", excel_file(study)
         elif kind == "pdf":
-            decoded = {}
-            for name, text in (images or {}).items():
-                try:
-                    decoded[name] = base64.b64decode(text.split(",", 1)[-1], validate=True)
-                except binascii.Error:
-                    continue
             path = self.library.folder / f"Rapport {base}.pdf"
-            content = pdf_file(study, self._analyse(), decoded)
+            content = pdf_file(study, self._analyse())
         else:
             raise UserError("Ce format n'existe pas.")
         try:
