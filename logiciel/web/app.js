@@ -19,8 +19,8 @@ const pv = p => p == null ? "" : p < .001 ? "< 0,001" : p.toFixed(3).replace("."
 const pct = v => v == null ? "non calculable" : v <= 0 ? "aucune" : f(100 * v, 3) + " %";
 const unit = u => u ? " " + esc(u) : "";
 const share = v => v == null ? "" : v > 0 && v < .0005 ? "< 0,1 %" : (100 * v).toFixed(1).replace(".", ",") + " %";
-/* Une simulation n'a ni pièce ni essai répété : ses écrans parlent de calculs. */
-const SIM = [[/\bl'essai\b/gi, "le calcul"], [/\bd'essai\b/gi, "de calcul"], [/\bd'essais\b/gi, "de calculs"], [/\bcet essai\b/gi, "ce calcul"], [/\bun essai\b/gi, "un calcul"], [/\bnouvel essai\b/gi, "nouveau calcul"], [/\bessai/gi, "calcul"]];
+/* Une simulation n'a ni pièce ni essai répété : ses écrans parlent de calculs. L'apostrophe peut être déjà échappée par esc(). */
+const SIM = [[/\bl(?:'|’|&#39;)essai\b/gi, "le calcul"], [/\bd(?:'|’|&#39;)essai\b/gi, "de calcul"], [/\bd(?:'|’|&#39;)essais\b/gi, "de calculs"], [/\bcet essai\b/gi, "ce calcul"], [/\bun essai\b/gi, "un calcul"], [/\bnouvel essai\b/gi, "nouveau calcul"], [/\bessai/gi, "calcul"]];
 const simulated = () => !!state?.study?.needs.simulation && view !== "accueil";
 const words = t => simulated() ? SIM.reduce((s, [a, b]) => s.replace(a, m => m[0] === m[0].toUpperCase() ? b[0].toUpperCase() + b.slice(1) : b), t) : t;
 const nice = html => html.replace(/>[^<]+/g, t => words(t).replace(/« /g, "«\u00a0").replace(/ ([»:;?!%])/g, "\u00a0$1"));

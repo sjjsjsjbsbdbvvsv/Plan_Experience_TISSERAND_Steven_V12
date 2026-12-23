@@ -9,8 +9,8 @@ import numpy as np
 import pandas as pd
 
 _FOR_SIMULATION = (
-    (r"\b(l|d|qu)'essai\b", {"l": "le calcul", "d": "de calcul", "qu": "que calcul"}),
-    (r"\bd'essais\b", "de calculs"),
+    (r"\b(l|d|qu)['’]essai\b", {"l": "le calcul", "d": "de calcul", "qu": "que calcul"}),
+    (r"\bd['’]essais\b", "de calculs"),
     (r"\bcet essai\b", "ce calcul"),
     (r"\bun nouvel essai\b", "un nouveau calcul"),
     (r"\bnouvel essai\b", "nouveau calcul"),

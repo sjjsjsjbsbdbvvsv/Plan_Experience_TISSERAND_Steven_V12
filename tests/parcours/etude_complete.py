@@ -39,7 +39,7 @@ class Course:
     def picture(self, name: str) -> None:
         self.page.wait_for_timeout(700)
         seen = self.page.locator("body").inner_text()
-        for code in ("${", "undefined", "NaN", "[object"):
+        for code in ("${", "undefined", "NaN", "[object", "d'calcul", "l'calcul"):
             assert code not in seen, f"Du code s'affiche à l'écran « {name} » : {seen[max(0, seen.find(code) - 80) :][:200]}"
         self.count += 1
         self.page.screenshot(path=self.folder / f"{self.count:02d}-{name}.png")

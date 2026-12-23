@@ -1,5 +1,9 @@
 # Historique des évolutions
 
+## Version suivante
+
+- Écrans d'une simulation : « moins de calculs » au lieu de « moins d'calculs ».
+
 ## V13.2.3 : marges et coins non calculés
 
 - L'écran du réglage conseillé dit si vos limites sont tenues avec la marge d'erreur de la prévision, ou seulement de justesse.

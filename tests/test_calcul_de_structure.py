@@ -158,6 +158,7 @@ def test_structure_case_asks_for_the_requirements(session):
         ("L'essai 7 et cet essai", "Le calcul 7 et ce calcul"),
         ("un nouvel essai, trois essais", "un nouveau calcul, trois calculs"),
         ("Plan d'essais", "Plan de calculs"),
+        ("moins d’essais, l’essai", "moins de calculs, le calcul"),
     ],
 )
 def test_simulation_words(text, expected):
