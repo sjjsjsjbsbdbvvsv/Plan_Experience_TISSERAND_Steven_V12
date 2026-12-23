@@ -49,7 +49,7 @@ def test_lessons_open_without_internet():
     folder = WEB / "formation"
     pages = sorted(folder.glob("niveau-*.html"))
     screens = (WEB / "app.js").read_text(encoding="utf-8")
-    assert len(pages) == len(re.findall(r'"Environ \d+ minutes', screens)) == 3
+    assert len(pages) == len(re.findall(r'"Environ \d+ minutes', screens)) == 4
     for page in pages:
         text = page.read_text(encoding="utf-8")
         script = page.with_suffix(".js").read_text(encoding="utf-8")

@@ -1,5 +1,9 @@
 # Historique des évolutions
 
+## Version suivante
+
+- Formation, niveau 4 : un plongeoir dont le cahier des charges n'est pas réalisable.
+
 ## V13.3.1 : prévisions impossibles
 
 - En simulation, une contrainte ou une masse n'est plus prévue sous zéro quand une échelle multiplicative prévoit aussi bien. Sur une planche calculée avec Creo Simulate, la contrainte était prévue à -12 % de la limite, elle l'est maintenant à 79 %, pour 84 % dans Creo.
