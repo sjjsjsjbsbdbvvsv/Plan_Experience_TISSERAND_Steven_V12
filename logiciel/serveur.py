@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from . import VERSION
+from . import VERSION, cours
 from . import etude as study_tools
 from .etude import Library, UserError
 from .export import excel_file, pdf_file
@@ -243,6 +243,23 @@ class Session:
         analysis = self._analyse()
         return analysis.report(response or self._current()["responses"][0]["name"])
 
+    def do_lesson(self, step: str, response: str = "", position: int = 0) -> dict[str, Any]:
+        """Le petit cours d'une étape, avec les chiffres de l'étude."""
+        study = self._current()
+        if step not in cours.STEPS:
+            raise UserError("Ce cours n'existe pas.")
+        if step == "plan":
+            advice = study_tools.advice_for(study)
+            options = [advice.best, *(option for _, option in advice.alternatives)]
+            option = options[min(max(int(position), 0), len(options) - 1)]
+            values = cours.plan_values(option, study["needs"]["simulation"], len(study["factors"]))
+        else:
+            analysis = self._analyse()
+            if response not in analysis.models:
+                raise UserError("Cette mesure n'existe pas dans l'étude.")
+            values = cours.study_values(analysis, response)
+        return {"courses": cours.lesson(step, values)}
+
     def do_simplify(self, response: str, value: bool) -> dict[str, Any]:
         study = copy.deepcopy(self._current())
         study["simplified"][response] = bool(value)
@@ -310,7 +327,12 @@ class Session:
         if path is None or not path.exists():
             raise UserError("Ce fichier n'existe plus.")
         if os.name == "nt":
-            os.startfile(path)  # noqa: S606
+            try:
+                os.startfile(path)
+            except OSError as error:
+                raise UserError(
+                    f"Windows n'a pas de logiciel pour ouvrir « {path.name} ». Le fichier est dans {path.parent}."
+                ) from error
         elif sys.platform != "darwin" and os.environ.get("DISPLAY"):
             subprocess.Popen(["xdg-open", str(path)])
         return {}

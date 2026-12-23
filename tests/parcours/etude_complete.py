@@ -1,0 +1,210 @@
+"""Une étude complète faite à l'écran, comme une personne, avec de vraies mesures publiées.
+
+Hoang, Pham et Tran, Scientific Reports, 2026, licence CC BY, https://doi.org/10.1038/s41598-026-58677-7
+Usage : python etude_complete.py DOSSIER_CAPTURES (--adresse URL | --fenetre http://127.0.0.1:9222)
+"""
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+PUBLISHED = json.loads(
+    (Path(__file__).parents[2] / "logiciel" / "exemples" / "protege_tibia.json").read_text(encoding="utf-8")
+)
+# Valeurs imprimées dans l'article : R², R² ajusté, R² prédit, puis p des interactions et des courbures.
+ARTICLE = {
+    "Écart de forme": ["99,4 %", "98,2 %", "89,8 %"],
+}
+
+
+def french(value) -> str:
+    return f"{value:g}".replace(".", ",")
+
+
+class Course:
+    def __init__(self, page, folder: Path) -> None:
+        self.page, self.folder, self.count, self.errors = page, folder, 0, []
+        page.on("console", lambda m: self.errors.append(m.text) if m.type in {"error", "warning"} else None)
+        page.on("pageerror", lambda e: self.errors.append(str(e)))
+
+    def picture(self, name: str) -> None:
+        self.page.wait_for_timeout(700)
+        self.count += 1
+        self.page.screenshot(path=self.folder / f"{self.count:02d}-{name}.png")
+
+    def text(self) -> str:
+        return self.page.locator("#main").inner_text().replace("\u00a0", " ").replace("\u202f", " ")
+
+    def expect(self, *wanted: str) -> None:
+        for _ in range(60):
+            seen = self.text()
+            missing = [item for item in wanted if item.lower() not in seen.lower()]
+            if not missing:
+                return
+            self.page.wait_for_timeout(250)
+        raise AssertionError(f"Absent de l'écran : {missing}\n---\n{seen[:3000]}")
+
+    def fill(self, path: str, value) -> None:
+        self.page.locator(f'[data-f="{path}"]').fill(value if isinstance(value, str) else french(value))
+
+    def describe(self) -> None:
+        page = self.page
+        page.get_by_role("button", name="Nouvelle étude", exact=True).click()
+        self.expect("Que voulez-vous améliorer")
+        self.fill("name", "Protège-tibia au complet")
+        for key, items in (("factors", PUBLISHED["factors"]), ("responses", PUBLISHED["responses"])):
+            for index in range(len(items)):
+                if not page.locator(f'[data-f="{key}.{index}.name"]').count():
+                    page.locator(f'[data-add="{key}"]').click()
+                    page.locator(f'[data-f="{key}.{index}.name"]').wait_for()
+        for index, factor in enumerate(PUBLISHED["factors"]):
+            for field in ("name", "low", "unit"):
+                self.fill(f"factors.{index}.{field}", factor[field])
+        # Oubli volontaire du maximum : le logiciel doit le dire et ne pas avancer.
+        page.locator("#toplan").click()
+        page.locator("#problem:not([hidden])").wait_for()
+        self.picture("oubli-signale")
+        for index, factor in enumerate(PUBLISHED["factors"]):
+            self.fill(f"factors.{index}.high", factor["high"])
+        for index, response in enumerate(PUBLISHED["responses"]):
+            self.fill(f"responses.{index}.name", response["name"])
+            self.fill(f"responses.{index}.unit", response["unit"])
+            page.locator(f'[data-f="responses.{index}.goal"]').select_option(response["goal"])
+        self.picture("description")
+        page.locator("#toplan").click()
+
+    def plan(self) -> None:
+        page = self.page
+        self.expect("Quel plan vous faut-il", "Conseillé")
+        page.locator('[data-need="extremes_risky"]').check()
+        self.expect("Box-Behnken")
+        page.locator('[data-need="maximum_runs"]').fill("20")
+        page.locator('[data-need="maximum_runs"]').press("Tab")
+        self.expect("Box-Behnken", "Conseillé")
+        self.picture("plan-conseille")
+        page.locator("#learn").click()
+        self.expect("Quel plan pour quelle question")
+        self.picture("comprendre-les-plans")
+        page.locator("#choose").click()
+
+    def measure(self) -> None:
+        page = self.page
+        left = {}
+        for *settings, gap, mass in PUBLISHED["runs"]:
+            left.setdefault(tuple(french(v) for v in settings), []).append((gap, mass))
+        total = len(PUBLISHED["runs"])
+        for number in range(1, total + 1):
+            self.expect(f"Essai {number} sur {total}")
+            shown = page.locator("#run dd").evaluate_all("e => e.map(x => x.firstChild.textContent.trim())")
+            values = left[tuple(shown)].pop(0)
+            page.locator('[data-v="0"]').fill(french(values[0]))
+            if number == 7:
+                page.locator('[data-v="1"]').press("Enter")
+                self.expect("il manque la mesure « Masse »")
+                self.picture("mesure-oubliee")
+            page.locator('[data-v="1"]').fill(french(values[1]))
+            if number == 1:
+                self.picture("saisie-essai")
+            page.locator("#run button").click()
+            page.locator("#problem:not([hidden])").or_(
+                page.get_by_text(f"Essai {min(number + 1, total)} sur {total}")
+            ).first.wait_for()
+            if page.locator("#problem:not([hidden])").count():  # Valeur inhabituelle : on confirme.
+                page.locator("#run button").click()
+        self.expect("Tous les essais sont mesurés")
+        assert not any(left.values()), "Le plan ne contient pas tous les essais publiés"
+        page.locator('#main [data-go="resultats"]').click()
+
+    def results(self) -> None:
+        page = self.page
+        steps = [
+            ("anova", ["Quels effets sont prouvés", "494,5", "Pression de maintien × Temps de refroidissement"]),
+            ("qualite", ["Peut-on croire le modèle", "99,4 %", "89,8 %"]),
+            ("effets", ["Qu'est-ce qui compte", "Pression de maintien compte"]),
+            ("interactions", ["Interaction nette", "Pression de maintien et Temps de refroidissement interagissent"]),
+            ("surfaces", ["Où est la bonne zone", "Écart de forme selon"]),
+            ("reglage", ["Le réglage conseillé", "43,8", "60"]),
+            ("prediction", ["Que donnera un autre réglage", "Confirmer le réglage conseillé"]),
+        ]
+        for index, (name, wanted) in enumerate(steps):
+            page.locator(f'.steps [data-step="{index}"]').click()
+            self.expect(*wanted)
+            self.picture(f"{name}-resultat")
+            page.locator('[data-tab="detail"]').click()
+            if name == "qualite":
+                self.expect(*ARTICLE["Écart de forme"], "Shapiro-Wilk")
+            self.picture(f"{name}-detail")
+            page.locator('[data-tab="comprendre"]').click()
+            self.expect("Dans votre étude", "Les pièges")
+            assert "{" not in self.text(), f"Texte non rempli dans le cours {name}"
+            self.picture(f"{name}-comprendre")
+        page.locator('.steps [data-step="4"]').click()
+        page.locator('[data-chart="surface"]').click()
+        page.locator("#map canvas").first.wait_for()
+        self.picture("surface-3d")
+        page.locator('.steps [data-step="6"]').click()
+        for piece, (gap, mass) in enumerate([(0.5, 119.1), (0.54, 119.3), (0.52, 119.2)]):
+            page.locator(f'[data-c="0.{piece}"]').fill(french(gap))
+            page.locator(f'[data-c="1.{piece}"]').fill(french(mass))
+        page.locator("#confirm").click()
+        self.expect("✓ Confirmé")
+        self.picture("confirmation")
+
+    def report(self, documents: Path | None) -> None:
+        page = self.page
+        page.locator('#nav [data-go="rapport"]').click()
+        page.locator('[data-export="pdf"]').click()
+        page.locator("#done button").first.wait_for(timeout=60000)
+        self.expect("Rapport Protège-tibia au complet.pdf")
+        page.locator('#main [data-export="excel"]').click()
+        self.expect("Protège-tibia au complet.xlsx")
+        self.picture("rapport")
+        if documents:
+            for name in ("Rapport Protège-tibia au complet.pdf", "Protège-tibia au complet.xlsx"):
+                found = list(documents.rglob(name))
+                assert found and found[0].stat().st_size > 5000, f"{name} absent de {documents}"
+        page.locator('#nav [data-go="accueil"]').click()
+        self.expect("Protège-tibia au complet", "15 essais sur 15")
+        self.picture("accueil")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("captures", type=Path)
+    parser.add_argument("--adresse")
+    parser.add_argument("--fenetre", help="adresse de contrôle de la vraie fenêtre WebView2")
+    parser.add_argument("--documents", type=Path)
+    parser.add_argument("--navigateur", help="chemin de Chrome")
+    options = parser.parse_args()
+    options.captures.mkdir(parents=True, exist_ok=True)
+    with sync_playwright() as tools:
+        if options.fenetre:
+            browser = tools.chromium.connect_over_cdp(options.fenetre)
+            page = browser.contexts[0].pages[0]
+        else:
+            browser = tools.chromium.launch(executable_path=options.navigateur, args=["--enable-unsafe-swiftshader"])
+            page = browser.new_page(viewport={"width": 1360, "height": 860})
+            page.goto(options.adresse)
+        page.set_default_timeout(20000)
+        course = Course(page, options.captures)
+        try:
+            page.get_by_role("button", name="Nouvelle étude", exact=True).wait_for()
+            course.picture("premier-accueil")
+            for part in (course.describe, course.plan, course.measure, course.results):
+                part()
+                print("réussi :", part.__name__, flush=True)
+            course.report(options.documents)
+            print("réussi : report")
+        except BaseException:
+            course.picture("ECHEC")
+            print("Messages de la page :", course.errors)
+            raise
+        assert not course.errors, course.errors
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

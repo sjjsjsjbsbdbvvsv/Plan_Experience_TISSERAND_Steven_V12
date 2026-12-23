@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 import numpy as np
@@ -107,7 +108,7 @@ class Analysis:
     # Les écrans, dans l'ordre de l'analyse ---------------------------------------------
 
     def report(self, response: str) -> dict[str, Any]:
-        """Tout ce que montrent les étapes 1 à 4 pour une mesure."""
+        """Tout ce que montrent les étapes 1 à 4 : ANOVA, qualité, effets, interactions, pour une mesure."""
         if response not in self.models:
             raise UserError("Cette mesure n'existe pas dans l'étude.")
         result = self.models[response]
@@ -267,7 +268,7 @@ class Analysis:
             "tests": diagnostic.tests.to_dict("records"),
             "messages": diagnostic.messages,
             "runs": [
-                {"run": index + 1, "observed": seen, "predicted": guess, "gap": seen - guess}
+                {"run": index + 1, "observed": seen, "predicted": guess, "gap": _tidy(seen - guess, seen)}
                 for index, (seen, guess) in enumerate(zip(observed, fitted))
             ],
         }
@@ -366,6 +367,10 @@ class Analysis:
             "edges": edges,
             "reachable": reachable,
             "predictions": predictions,
+            "note": float(found["Desirabilite_globale"]) if reachable else 0.0,
+            "notes": {
+                name: float(found[f"Desirabilite_{name}"]) if reachable else 0.0 for name in self.models
+            },
             "trusted": all(self._trusted(name) for name in self.models),
         }
         return self._best
@@ -390,7 +395,7 @@ class Analysis:
         figure = relief if kind == "surface" else contour
         point = pd.DataFrame([cleaned])
         height = float(self.models[response].predict_physical(point)["mean"].iloc[0])
-        marker = {"color": "#ff7900", "size": 7 if kind == "surface" else 16}
+        marker = {"color": "#ff7a1a", "size": 7 if kind == "surface" else 16}
         marker["line"] = {"color": "white", "width": 2}
         common = {"mode": "markers", "marker": marker, "name": "Réglage choisi", "hoverinfo": "name"}
         if kind == "surface":
@@ -484,18 +489,57 @@ def _status(response: dict[str, Any], mean: float, low: float, high: float) -> s
     return NARROW
 
 
+def _tidy(gap: float, scale: float) -> float:
+    """Un écart dû au seul arrondi du calcul vaut zéro."""
+    return 0.0 if abs(gap) < 1e-9 * max(abs(scale), 1e-300) else float(gap)
+
+
 def _round_setting(value: float, spread: float) -> float:
     """Arrondit au centième de la plage : on ne règle pas une machine à 43,2871 bar."""
     step = 10.0 ** np.floor(np.log10(spread / 50))
     return float(np.round(np.round(value / step) * step, 10))
 
 
+# Couleurs du moteur, puis celles du logiciel.
+PALETTE = {
+    "#1769c2": "#2563d9",
+    "#0b4f9c": "#13204a",
+    "#ff7900": "#ff7a1a",
+    "#b45309": "#96400a",
+    "#dc2626": "#d02a3a",
+    "#2f9e44": "#0f9d8f",
+    "#64748b": "#4a5573",
+    "#e5e7eb": "#dfe5f0",
+    "#111827": "#131a33",
+    "#eff6ff": "#f2f6fd",
+    "#f8fafc": "#f2f6fd",
+}
+
+RELIEF = [[0.0, "#f2f6fd"], [0.35, "#a9c5f7"], [0.7, "#5b8ff5"], [1.0, "#2563d9"]]
+DECIMAL = re.compile(r"(?<=\d)\.(?=\d)")
+# Notes du moteur que l'écran dit déjà, sous le graphique ou en tête.
+REPEATED = re.compile(r"●|ⓘ|Pente forte|Moyenne globale|Réglage recommandé")
+
+
 def _figure(
     figure: go.Figure, labels: dict[str, str] | None = None, *, keep_titles: bool = False
 ) -> dict[str, Any]:
     """Figure du moteur, sans son titre : l'écran a déjà le sien."""
-    data = json.loads(figure.to_json())
+    text = figure.to_json()
+    for old, new in PALETTE.items():
+        text = text.replace(old, new).replace(old.upper(), new)
+    data = json.loads(text)
     layout = data["layout"]
+    layout["annotations"] = [
+        note for note in layout.get("annotations", []) if not REPEATED.match(str(note.get("text")))
+    ]
+    for item in layout["annotations"]:
+        item["text"] = DECIMAL.sub(",", str(item["text"]))
+    for trace in data["data"]:
+        if isinstance(trace.get("text"), list):
+            trace["text"] = [DECIMAL.sub(",", item) if isinstance(item, str) else item for item in trace["text"]]
+        if trace.get("colorscale"):
+            trace["colorscale"] = RELIEF
     layout.pop("title", None)
     layout.pop("template", None)
     layout["font"] = {**layout.get("font", {}), "family": "Barlow, Segoe UI, sans-serif", "size": 14}

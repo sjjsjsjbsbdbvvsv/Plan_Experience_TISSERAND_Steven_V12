@@ -77,11 +77,14 @@ def residuals_four_in_one(
         figure.update_layout(**_base_layout("Graphiques des résidus", height=520))
         return figure
 
+    # Même résidu standardisé que les tableaux et Minitab : il tient compte du poids de chaque essai.
     raw_residuals = np.asarray(model.resid, dtype=float)
     scale = float(np.sqrt(model.mse_resid)) if model.mse_resid > 0 else 1.0
-    residuals = raw_residuals / scale
-    fitted = np.asarray(model.fittedvalues, dtype=float)
-    order = np.arange(1, len(residuals) + 1)
+    room = 1 - np.sum(np.linalg.qr(np.asarray(model.model.exog, dtype=float))[0] ** 2, axis=1)
+    usable = room > 1e-8
+    residuals = raw_residuals[usable] / (scale * np.sqrt(room[usable]))
+    fitted = np.asarray(model.fittedvalues, dtype=float)[usable]
+    order = np.arange(1, len(raw_residuals) + 1)[usable]
     sorted_residuals = np.sort(residuals)
     probabilities = (np.arange(1, len(residuals) + 1) - 0.5) / len(residuals)
     theoretical = stats.norm.ppf(probabilities)
@@ -137,7 +140,7 @@ def residuals_four_in_one(
             y=residuals,
             mode="markers",
             marker={"color": BLUE, "size": 8},
-            text=np.arange(1, len(residuals) + 1),
+            text=order,
             hovertemplate="Essai %{text}<br>Ajusté=%{x:.5g}<br>Résidu standardisé=%{y:.3f}<extra></extra>",
         ),
         row=2,

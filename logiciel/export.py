@@ -18,6 +18,7 @@ from reportlab.lib.utils import ImageReader
 from reportlab.platypus import (
     Image,
     KeepTogether,
+    PageBreak,
     Paragraph,
     SimpleDocTemplate,
     Spacer,
@@ -27,7 +28,7 @@ from reportlab.platypus import (
 
 from .etude import french
 
-NAVY, ORANGE, SOFT, LINE = "0B3A75", "FF7900", "EEF4FC", "D5DCE6"
+NAVY, ORANGE, SOFT, LINE = "13204A", "FF7A1A", "F2F6FD", "D3DCEC"
 GOALS = {"minimize": "le plus petit possible", "maximize": "le plus grand possible"}
 
 
@@ -101,15 +102,16 @@ def excel_file(study: dict[str, Any]) -> bytes:
 
 
 def _style(name: str, size: float, **options: Any) -> ParagraphStyle:
-    options = {"fontName": "Helvetica", "leading": size * 1.35, "textColor": colors.HexColor("#111827"), **options}
+    options = {"fontName": "Helvetica", "leading": size * 1.35, "textColor": colors.HexColor("#131A33"), **options}
     return ParagraphStyle(name, fontSize=size, **options)
 
 
 BODY = _style("corps", 10)
-SMALL = _style("petit", 8.5, textColor=colors.HexColor("#4B5768"))
+SMALL = _style("petit", 8.5, textColor=colors.HexColor("#4A5573"))
 TITLE = _style("titre", 22, fontName="Helvetica-Bold", textColor=colors.HexColor(f"#{NAVY}"))
 HEAD = _style(
-    "partie", 14, fontName="Helvetica-Bold", textColor=colors.HexColor(f"#{NAVY}"), spaceBefore=12, spaceAfter=5
+    "partie", 14, fontName="Helvetica-Bold", textColor=colors.HexColor(f"#{NAVY}"), spaceBefore=12, spaceAfter=5,
+    keepWithNext=1,
 )
 CELL = _style("case", 8.5)
 CELL_HEAD = _style("entete", 8.5, fontName="Helvetica-Bold", textColor=colors.white)
@@ -167,7 +169,7 @@ def _picture(content: bytes | None, width: float, highest: float) -> list[Any]:
 
 
 def pdf_file(study: dict[str, Any], analysis: Any, images: dict[str, bytes]) -> bytes:
-    """Rapport dans l'ordre de l'analyse : ANOVA, effets, interactions, contrôle, prédiction."""
+    """Rapport dans l'ordre de l'analyse : de l'ANOVA à la prédiction."""
     buffer = io.BytesIO()
     margin = 16 * mm
     width = A4[0] - 2 * margin
@@ -207,7 +209,9 @@ def pdf_file(study: dict[str, Any], analysis: Any, images: dict[str, bytes]) -> 
     for index, response in enumerate(study["responses"]):
         report = analysis.report(response["name"])
         summary, anova = report["summary"], report["anova"]
-        story.append(_text(f"{title_with_unit(response)}", _style("mesure", 17, parent=TITLE, fontName="Helvetica-Bold", textColor=colors.HexColor("#C25500"), spaceBefore=16)))
+        if index:
+            story.append(PageBreak())
+        story.append(_text(f"{title_with_unit(response)}", _style("mesure", 17, parent=TITLE, fontName="Helvetica-Bold", textColor=colors.HexColor("#96400A"), spaceBefore=16)))
         story.append(_text(f"{summary['confidence']}. " + " ".join(summary["reasons"])))
         story.append(_text("1. ANOVA : quels effets sont prouvés ?", HEAD))
         rows = [["Source", "Somme des carrés", "DDL", "F", "p", "Lecture"]]
@@ -216,7 +220,7 @@ def pdf_file(study: dict[str, Any], analysis: Any, images: dict[str, bytes]) -> 
             for row in anova["rows"]
         ]
         story.append(_table(rows, [width * part for part in (0.36, 0.16, 0.07, 0.11, 0.11, 0.19)]))
-        story.append(Spacer(1, 4))
+        story.append(_text("2. Qualité : peut-on croire le modèle ?", HEAD))
         story.append(
             _text(
                 f"R² : {_percent(anova['r2'])}. R² ajusté : {_percent(anova['r2_adjusted'])}. "
@@ -224,21 +228,20 @@ def pdf_file(study: dict[str, Any], analysis: Any, images: dict[str, bytes]) -> 
                 SMALL,
             )
         )
-        story.append(_text("2. Effets : ce qui compte et de combien", HEAD))
+        story += [_text(f"• {text}") for text in report["check"]["messages"]]
+        story += _picture(images.get(f"{index}.observed"), width * 0.8, 95 * mm)
+        story.append(_text("3. Effets : ce qui compte et de combien", HEAD))
         story += [_text(f"• {text}") for text in [*summary["findings"]]]
         if summary["not_seen"]:
             story.append(_text(f"• Sans effet visible : {', '.join(summary['not_seen'])}."))
         story += _picture(images.get(f"{index}.pareto"), width, 85 * mm)
         story += _picture(images.get(f"{index}.main"), width, 80 * mm)
         if report["interactions"]:
-            story.append(_text("3. Interactions : quels réglages agissent ensemble ?", HEAD))
+            story.append(_text("4. Interactions : quels réglages agissent ensemble ?", HEAD))
             story += [_text(f"• {pair['status']}. {pair['message']}") for pair in report["interactions"]]
-        story.append(_text("4. Contrôle : peut-on croire le modèle ?", HEAD))
-        story += [_text(f"• {text}") for text in report["check"]["messages"]]
-        story += _picture(images.get(f"{index}.observed"), width * 0.8, 95 * mm)
         surface = _picture(images.get(f"{index}.contour"), width * 0.85, 100 * mm)
         if surface:
-            story.append(KeepTogether([_text("5. Prédiction autour du réglage conseillé", HEAD), *surface]))
+            story.append(KeepTogether([_text("5. Surface autour du réglage conseillé", HEAD), *surface]))
 
     confirmation = study.get("confirmation") or {}
     if any(value is not None for values in confirmation.values() for value in values):
@@ -267,7 +270,7 @@ def pdf_file(study: dict[str, Any], analysis: Any, images: dict[str, bytes]) -> 
 def _footer(canvas: Any, document: Any) -> None:
     canvas.saveState()
     canvas.setFont("Helvetica", 8)
-    canvas.setFillColor(colors.HexColor("#4B5768"))
+    canvas.setFillColor(colors.HexColor("#4A5573"))
     canvas.drawRightString(A4[0] - 16 * mm, 9 * mm, f"Page {document.page}")
     canvas.drawString(16 * mm, 9 * mm, "Plan d'Expérience")
     canvas.restoreState()

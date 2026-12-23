@@ -1,0 +1,1649 @@
+{
+ "version": 1,
+ "langue": "fr",
+ "mode_emploi": [
+  "« etape » est l'identifiant de l'écran. L'étape qualite a deux cours, à afficher l'un après l'autre.",
+  "Afficher phrase_cle, puis les sections, puis l'exemple.",
+  "Un point s'affiche « mot : texte », le mot en gras.",
+  "Exemple : prendre la première variante dont toutes les conditions « si » sont vraies et dont toutes les variables existent. Ajouter ensuite chaque complément qui remplit les mêmes règles.",
+  "Une condition dont la variable manque est fausse. Si aucune variante ne convient, afficher « secours ».",
+  "Remplacer les {variables} par str.format_map. Les noms viennent de l'utilisateur : les échapper avant un affichage HTML.",
+  "Si seuil_p manque, utiliser « 0,05 »."
+ ],
+ "variables": {
+  "simulation": {
+   "usage": "condition",
+   "sens": "Vrai si result.config.deterministic"
+  },
+  "nom_plan": {
+   "usage": "texte",
+   "sens": "Titre du plan, ex. « Box-Behnken »"
+  },
+  "n_essais": {
+   "usage": "texte",
+   "sens": "Nombre d'essais"
+  },
+  "n_facteurs": {
+   "usage": "texte",
+   "sens": "Nombre de réglages étudiés"
+  },
+  "plan_voit_courbure": {
+   "usage": "condition",
+   "sens": "PlanOption.config.include_quadratic"
+  },
+  "plan_voit_interactions": {
+   "usage": "condition",
+   "sens": "PlanOption.config.include_interactions, et aucune paire confondue"
+  },
+  "effet_detectable": {
+   "usage": "texte",
+   "sens": "PlanOption.detectable × variation normale, avec unité. Sans variation connue : « 1,8 fois la variation normale des mesures ». Absent si inconnu"
+  },
+  "reponse": {
+   "usage": "texte",
+   "sens": "Nom de la mesure"
+  },
+  "seuil_p": {
+   "usage": "texte",
+   "sens": "result.config.alpha, ex. « 0,05 »"
+  },
+  "methode_lenth": {
+   "usage": "condition",
+   "sens": "Vrai si result.lenth existe"
+  },
+  "tests_possibles": {
+   "usage": "condition",
+   "sens": "fit_statistics['Tests_valides']"
+  },
+  "n_effets_demontres": {
+   "usage": "condition",
+   "sens": "Nombre de termes démontrés (règle des conclusions)"
+  },
+  "terme_net": {
+   "usage": "texte",
+   "sens": "Terme démontré au plus petit p, ex. « Pression × Temps » ou « Pression (courbure) »"
+  },
+  "f_net": {
+   "usage": "texte",
+   "sens": "Son F"
+  },
+  "p_net": {
+   "usage": "texte",
+   "sens": "« = 0,003 » ou « < 0,001 », signe compris"
+  },
+  "frequence_net": {
+   "usage": "texte",
+   "sens": "p en clair : « environ 3 fois sur 1 000 », « moins d'une fois sur 1 000 »"
+  },
+  "facteur_non_vu": {
+   "usage": "texte",
+   "sens": "Réglage sans effet visible au plus grand p (Conclusion.not_seen)"
+  },
+  "p_non_vu": {
+   "usage": "texte",
+   "sens": "Son p, signe compris"
+  },
+  "reglage_difficile": {
+   "usage": "condition",
+   "sens": "Vrai si result.split_plot existe"
+  },
+  "n_facteurs_actifs": {
+   "usage": "condition",
+   "sens": "Longueur de Conclusion.ranking"
+  },
+  "facteur_fort": {
+   "usage": "texte",
+   "sens": "Premier de Conclusion.ranking"
+  },
+  "facteur_fort_est_choix": {
+   "usage": "condition",
+   "sens": "Vrai si ce réglage est un choix (matière, machine) et non un nombre"
+  },
+  "facteur_fort_courbe": {
+   "usage": "condition",
+   "sens": "Vrai si sa courbure est démontrée"
+  },
+  "facteur_fort_interagit": {
+   "usage": "condition",
+   "sens": "Vrai s'il figure dans une interaction retenue"
+  },
+  "fort_bas": {
+   "usage": "texte",
+   "sens": "Bas de plage avec unité, ou niveau au résultat le plus bas"
+  },
+  "fort_haut": {
+   "usage": "texte",
+   "sens": "Haut de plage avec unité, ou niveau au résultat le plus haut"
+  },
+  "sens_fort": {
+   "usage": "texte",
+   "sens": "« augmente » ou « baisse »"
+  },
+  "effet_fort": {
+   "usage": "texte",
+   "sens": "Taille de l'effet, sans signe, avec unité"
+  },
+  "facteur_second": {
+   "usage": "texte",
+   "sens": "Deuxième de Conclusion.ranking"
+  },
+  "effet_second": {
+   "usage": "texte",
+   "sens": "Taille de son effet, avec unité"
+  },
+  "n_paires": {
+   "usage": "condition",
+   "sens": "Nombre de paires étudiées"
+  },
+  "n_interactions_nettes": {
+   "usage": "condition",
+   "sens": "Paires retenues par les conclusions"
+  },
+  "n_interactions_pistes": {
+   "usage": "condition",
+   "sens": "Paires nettes seules, mais non retenues par les conclusions (« Piste à confirmer »)"
+  },
+  "piste_a": {
+   "usage": "texte",
+   "sens": "Premier réglage de la piste au plus petit p"
+  },
+  "piste_b": {
+   "usage": "texte",
+   "sens": "Second réglage"
+  },
+  "toutes_paires_inconnues": {
+   "usage": "condition",
+   "sens": "Toutes au statut « Impossible à dire »"
+  },
+  "certaines_paires_inconnues": {
+   "usage": "condition",
+   "sens": "Une partie seulement"
+  },
+  "droites_croisees": {
+   "usage": "condition",
+   "sens": "InteractionPair.crossing de la paire affichée"
+  },
+  "inter_a": {
+   "usage": "texte",
+   "sens": "Premier réglage de la paire la plus nette"
+  },
+  "inter_b": {
+   "usage": "texte",
+   "sens": "Second réglage"
+  },
+  "a_bas": {
+   "usage": "texte",
+   "sens": "Niveau bas du premier"
+  },
+  "a_haut": {
+   "usage": "texte",
+   "sens": "Niveau haut du premier"
+  },
+  "b_bas": {
+   "usage": "texte",
+   "sens": "Niveau bas du second"
+  },
+  "b_haut": {
+   "usage": "texte",
+   "sens": "Niveau haut du second"
+  },
+  "sens_b_bas": {
+   "usage": "texte",
+   "sens": "« augmente de 0,3 mm », « baisse de… » ou « ne change presque pas »"
+  },
+  "sens_b_haut": {
+   "usage": "texte",
+   "sens": "Même format, second réglage au niveau haut"
+  },
+  "r2": {
+   "usage": "texte",
+   "sens": "R2, deux décimales"
+  },
+  "r2_ajuste": {
+   "usage": "texte",
+   "sens": "R2_ajuste, deux décimales"
+  },
+  "r2_predit": {
+   "usage": "texte",
+   "sens": "R2_predit, deux décimales"
+  },
+  "r2_predit_disponible": {
+   "usage": "condition",
+   "sens": "Vrai si R2_predit est un nombre"
+  },
+  "r2_predit_val": {
+   "usage": "condition",
+   "sens": "R2_predit brut"
+  },
+  "ecart_ajuste_predit": {
+   "usage": "condition",
+   "sens": "R2_ajuste − R2_predit"
+  },
+  "manque_ajustement": {
+   "usage": "condition",
+   "sens": "Vrai si le p du manque d'ajustement est sous le seuil"
+  },
+  "residus_disponibles": {
+   "usage": "condition",
+   "sens": "DiagnosticResult.available"
+  },
+  "residu_essai": {
+   "usage": "texte",
+   "sens": "RunOrder de l'essai au plus grand résidu standardisé"
+  },
+  "residu_mesure": {
+   "usage": "texte",
+   "sens": "Valeur mesurée, avec unité"
+  },
+  "residu_calcule": {
+   "usage": "texte",
+   "sens": "Valeur calculée, avec unité"
+  },
+  "residu_max": {
+   "usage": "texte",
+   "sens": "Résidu standardisé, valeur absolue"
+  },
+  "residu_max_val": {
+   "usage": "condition",
+   "sens": "Le même, brut"
+  },
+  "normalite_ok": {
+   "usage": "condition",
+   "sens": "p de Shapiro-Wilk au-dessus du seuil"
+  },
+  "carte_x": {
+   "usage": "texte",
+   "sens": "Réglage horizontal de la carte affichée"
+  },
+  "carte_y": {
+   "usage": "texte",
+   "sens": "Réglage vertical"
+  },
+  "carte_min": {
+   "usage": "texte",
+   "sens": "Plus petite valeur, avec unité"
+  },
+  "carte_max": {
+   "usage": "texte",
+   "sens": "Plus grande valeur, avec unité"
+  },
+  "min_x": {
+   "usage": "texte",
+   "sens": "Position du minimum, avec unité"
+  },
+  "min_y": {
+   "usage": "texte",
+   "sens": "Idem"
+  },
+  "max_x": {
+   "usage": "texte",
+   "sens": "Position du maximum, avec unité"
+  },
+  "max_y": {
+   "usage": "texte",
+   "sens": "Idem"
+  },
+  "minimum_interieur": {
+   "usage": "condition",
+   "sens": "Vrai si le minimum n'est sur aucun bord"
+  },
+  "maximum_interieur": {
+   "usage": "condition",
+   "sens": "Vrai si le maximum n'est sur aucun bord"
+  },
+  "reglage_conseille": {
+   "usage": "texte",
+   "sens": "« Pression 500 bar, Temps 8 s »"
+  },
+  "previsions": {
+   "usage": "texte",
+   "sens": "« Retrait 1,42 %, Bavure 0,08 mm »"
+  },
+  "desirabilite": {
+   "usage": "texte",
+   "sens": "Desirabilite_globale, deux décimales"
+  },
+  "desirabilite_min_val": {
+   "usage": "condition",
+   "sens": "La plus petite des Desirabilite_<réponse> du réglage, brute"
+  },
+  "reglages_au_bord": {
+   "usage": "condition",
+   "sens": "Nombre de réglages conseillés en limite de plage"
+  },
+  "liste_au_bord": {
+   "usage": "texte",
+   "sens": "Leurs noms, entre guillemets"
+  },
+  "prevision": {
+   "usage": "texte",
+   "sens": "Moyenne prévue, avec unité"
+  },
+  "erreur_prevision": {
+   "usage": "texte",
+   "sens": "Erreur_prevision, avec unité"
+  },
+  "confirmation": {
+   "usage": "condition",
+   "sens": "« a_faire », « oui » ou « non » (ConfirmationAssessment.inside_prediction_interval)"
+  },
+  "n_confirmation": {
+   "usage": "texte",
+   "sens": "« 1 essai », « 3 essais »"
+  },
+  "n_confirmation_val": {
+   "usage": "condition",
+   "sens": "Le même, brut"
+  },
+  "moyenne_confirmation": {
+   "usage": "texte",
+   "sens": "Leur moyenne, avec unité"
+  },
+  "conf_bas": {
+   "usage": "texte",
+   "sens": "obs_ci_lower de predict_physical(reglage, future_n=nombre d'essais, 3 par défaut)"
+  },
+  "conf_haut": {
+   "usage": "texte",
+   "sens": "obs_ci_upper, même appel"
+  },
+  "niveau_confiance": {
+   "usage": "texte",
+   "sens": "1 − alpha, ex. « 95 % »"
+  }
+ },
+ "cours": [
+  {
+   "id": "choix_plan",
+   "etape": "plan",
+   "titre": "Choisir le plan",
+   "phrase_cle": "Un plan d'expérience est une liste d'essais choisis pour apprendre beaucoup avec peu d'essais.",
+   "sections": [
+    {
+     "type": "utilite",
+     "titre": "À quoi ça sert",
+     "texte": "En changeant un seul réglage à la fois, on ne voit pas ceux qui agissent ensemble. Un plan en change plusieurs, de façon organisée. Le calcul sépare ensuite l'effet de chacun."
+    },
+    {
+     "type": "lecture",
+     "titre": "Quel plan pour quelle question",
+     "points": [
+      {
+       "mot": "Savoir ce qui compte",
+       "texte": "le factoriel complet essaie toutes les combinaisons. Il convient jusqu'à 4 réglages environ."
+      },
+      {
+       "mot": "Trier beaucoup de réglages",
+       "texte": "le fractionnaire et le Plackett-Burman demandent moins d'essais, mais mélangent certains effets."
+      },
+      {
+       "mot": "Trouver le meilleur réglage",
+       "texte": "le Box-Behnken et le composite essaient aussi le milieu des plages. Ils voient donc les courbes."
+      }
+     ]
+    },
+    {
+     "type": "pieges",
+     "titre": "Les pièges",
+     "points": [
+      {
+       "mot": "Des plages trop étroites",
+       "texte": "l'effet se perd dans la variation normale des mesures."
+      },
+      {
+       "mot": "Changer l'ordre des essais",
+       "texte": "si la machine dérive, on prend la dérive pour un effet. Gardez l'ordre proposé."
+      },
+      {
+       "mot": "Tout dépenser d'un coup",
+       "texte": "gardez au moins trois essais pour confirmer le réglage final."
+      }
+     ]
+    }
+   ],
+   "exemple": {
+    "titre": "Dans votre étude",
+    "variantes": [
+     {
+      "id": "simulation",
+      "si": [
+       {
+        "variable": "simulation",
+        "op": "==",
+        "valeur": true
+       }
+      ],
+      "texte": "{nom_plan} : {n_essais} calculs pour {n_facteurs} réglages. Une simulation relancée donne le même résultat, donc répéter un calcul n'apprend rien. Gardez plutôt quelques calculs en dehors du plan, pour vérifier le modèle."
+     },
+     {
+      "id": "optimum",
+      "si": [
+       {
+        "variable": "plan_voit_courbure",
+        "op": "==",
+        "valeur": true
+       }
+      ],
+      "texte": "{nom_plan} : {n_essais} essais pour {n_facteurs} réglages. Ce plan voit les courbes : il peut trouver un meilleur réglage à l'intérieur de vos plages."
+     },
+     {
+      "id": "interactions",
+      "si": [
+       {
+        "variable": "plan_voit_interactions",
+        "op": "==",
+        "valeur": true
+       }
+      ],
+      "texte": "{nom_plan} : {n_essais} essais pour {n_facteurs} réglages. Ce plan montre l'effet de chaque réglage et les réglages qui agissent ensemble. Il ne localise pas un optimum au milieu des plages."
+     },
+     {
+      "id": "tri",
+      "si": [
+       {
+        "variable": "plan_voit_interactions",
+        "op": "==",
+        "valeur": false
+       }
+      ],
+      "texte": "{nom_plan} : {n_essais} essais pour {n_facteurs} réglages. Ce plan sert à trier. Il ne dit pas de façon sûre quels réglages agissent ensemble."
+     }
+    ],
+    "complements": [
+     {
+      "id": "effet_detectable",
+      "si": [
+       {
+        "variable": "simulation",
+        "op": "==",
+        "valeur": false
+       }
+      ],
+      "texte": "Il a de bonnes chances de montrer un effet d'au moins {effet_detectable}. Un effet plus petit peut passer inaperçu."
+     }
+    ],
+    "secours": "Répondez aux questions du logiciel : il propose un plan, dit pourquoi, et indique ce que ce plan ne pourra pas voir."
+   },
+   "sources": [
+    {
+     "titre": "NIST, choisir un plan",
+     "url": "https://www.itl.nist.gov/div898/handbook/pri/section3/pri33.htm"
+    },
+    {
+     "titre": "Base de connaissances du projet (simulations et recalculs)",
+     "url": "https://claude.ai/artifact/Qc7c4kqiFHS2YMPXinHfjx"
+    }
+   ]
+  },
+  {
+   "id": "anova",
+   "etape": "anova",
+   "titre": "ANOVA : quels effets sont réels ?",
+   "phrase_cle": "L'ANOVA sépare les vrais effets du hasard des mesures.",
+   "sections": [
+    {
+     "type": "utilite",
+     "titre": "À quoi ça sert",
+     "texte": "Refaites deux fois le même essai : vous n'aurez pas exactement la même valeur. C'est la variation normale. L'ANOVA compare l'effet de chaque réglage à cette variation."
+    },
+    {
+     "type": "lecture",
+     "titre": "Comment lire le tableau",
+     "points": [
+      {
+       "mot": "F",
+       "texte": "la force de l'effet comparée au hasard. Autour de 1, rien ne le distingue du hasard. Plus F est grand, plus l'effet est net."
+      },
+      {
+       "mot": "p",
+       "texte": "si le réglage n'avait aucun effet, la probabilité de voir quand même un écart au moins aussi grand."
+      },
+      {
+       "mot": "Le seuil",
+       "texte": "sous {seuil_p}, on considère l'effet comme démontré."
+      }
+     ]
+    },
+    {
+     "type": "pieges",
+     "titre": "Les pièges",
+     "points": [
+      {
+       "mot": "Un petit p n'est pas un grand effet",
+       "texte": "un effet réel peut être trop faible pour compter à l'atelier. Sa taille est à l'étape Effets."
+      },
+      {
+       "mot": "Un grand p ne prouve pas l'absence d'effet",
+       "texte": "il manque peut-être des essais pour le voir."
+      },
+      {
+       "mot": "Le hasard fait parfois illusion",
+       "texte": "si l'on teste dix réglages sans aucun effet, on en « démontre » au moins un par erreur environ quatre fois sur dix, au seuil de 0,05."
+      }
+     ]
+    }
+   ],
+   "exemple": {
+    "titre": "Dans votre étude",
+    "variantes": [
+     {
+      "id": "simulation",
+      "si": [
+       {
+        "variable": "simulation",
+        "op": "==",
+        "valeur": true
+       }
+      ],
+      "texte": "Vos résultats viennent d'une simulation. Un calcul relancé donne la même valeur : il n'y a pas de hasard, donc ni F ni p. Le logiciel compare plutôt chaque effet à l'erreur de prévision du modèle."
+     },
+     {
+      "id": "sans_repetition",
+      "si": [
+       {
+        "variable": "methode_lenth",
+        "op": "==",
+        "valeur": true
+       }
+      ],
+      "texte": "Vos essais ne laissent aucune marge pour mesurer le hasard. Le logiciel l'estime à partir des plus petits effets (méthode de Lenth). Prenez les effets repérés comme des pistes à confirmer."
+     },
+     {
+      "id": "impossible",
+      "si": [
+       {
+        "variable": "tests_possibles",
+        "op": "==",
+        "valeur": false
+       }
+      ],
+      "texte": "Il y a autant d'inconnues que d'essais dans votre étude : rien ne permet de séparer un effet du hasard. Refaites les mêmes essais une seconde fois, dans un nouvel ordre."
+     },
+     {
+      "id": "effet_net",
+      "si": [
+       {
+        "variable": "n_effets_demontres",
+        "op": ">=",
+        "valeur": 1
+       }
+      ],
+      "texte": "L'effet le plus net sur « {reponse} » est « {terme_net} » : F = {f_net} et p {p_net}. Sans effet réel, un écart aussi grand arriverait {frequence_net}."
+     },
+     {
+      "id": "aucun_effet",
+      "si": [
+       {
+        "variable": "n_effets_demontres",
+        "op": "==",
+        "valeur": 0
+       }
+      ],
+      "texte": "Aucun effet n'est démontré sur « {reponse} ». Cela ne veut pas dire que vos réglages ne font rien : vos essais ne permettent pas de le voir."
+     }
+    ],
+    "complements": [
+     {
+      "id": "facteur_non_vu",
+      "si": [
+       {
+        "variable": "simulation",
+        "op": "==",
+        "valeur": false
+       },
+       {
+        "variable": "n_effets_demontres",
+        "op": ">=",
+        "valeur": 1
+       },
+       {
+        "variable": "tests_possibles",
+        "op": "==",
+        "valeur": true
+       }
+      ],
+      "texte": "À l'inverse, « {facteur_non_vu} » a p {p_non_vu} : son effet ne se distingue pas du hasard."
+     },
+     {
+      "id": "difficile_a_changer",
+      "si": [
+       {
+        "variable": "simulation",
+        "op": "==",
+        "valeur": false
+       },
+       {
+        "variable": "reglage_difficile",
+        "op": "==",
+        "valeur": true
+       }
+      ],
+      "texte": "Le réglage difficile à changer est comparé à sa propre variation, car il a été refait moins souvent."
+     }
+    ],
+    "secours": "Repérez dans le tableau les lignes dont p est sous le seuil : ce sont les effets démontrés."
+   },
+   "sources": [
+    {
+     "titre": "Aide de Minitab, lire une analyse factorielle",
+     "url": "https://support.minitab.com/en-us/minitab/help-and-how-to/statistical-modeling/doe/how-to/factorial/analyze-factorial-design/interpret-the-results/key-results/"
+    },
+    {
+     "titre": "Base de connaissances du projet (simulations et recalculs)",
+     "url": "https://claude.ai/artifact/Qc7c4kqiFHS2YMPXinHfjx"
+    }
+   ]
+  },
+  {
+   "id": "qualite_r2",
+   "etape": "qualite",
+   "titre": "R² : peut-on se fier au modèle ?",
+   "phrase_cle": "Le R² dit si le modèle colle aux essais déjà faits. Le R² prédit dit s'il saura prévoir les suivants.",
+   "sections": [
+    {
+     "type": "utilite",
+     "titre": "À quoi ça sert",
+     "texte": "Le logiciel résume vos essais par une formule : le modèle. Avant de l'utiliser pour choisir un réglage, il faut savoir ce qu'il vaut."
+    },
+    {
+     "type": "lecture",
+     "titre": "Comment lire les trois chiffres",
+     "points": [
+      {
+       "mot": "R²",
+       "texte": "la part des écarts entre essais que le modèle explique. 0,90 veut dire 90 %."
+      },
+      {
+       "mot": "R² ajusté",
+       "texte": "le même, corrigé du nombre de termes. Ajouter des termes inutiles ne le fait pas monter artificiellement."
+      },
+      {
+       "mot": "R² prédit",
+       "texte": "chaque essai est caché à son tour, et le modèle doit le retrouver. C'est le chiffre à regarder avant de prévoir."
+      },
+      {
+       "mot": "Le repère",
+       "texte": "si le R² prédit est plus de 0,2 sous le R² ajusté, méfiance. S'il est négatif, la simple moyenne prévoit mieux que le modèle."
+      }
+     ]
+    },
+    {
+     "type": "pieges",
+     "titre": "Les pièges",
+     "points": [
+      {
+       "mot": "Se rassurer avec un beau R²",
+       "texte": "sur un Box-Behnken de 15 essais, des mesures tirées au hasard donnent un R² supérieur à 0,66 une fois sur deux."
+      },
+      {
+       "mot": "Le confondre avec la droite de Henry",
+       "texte": "le R² est une note du modèle. La droite de Henry est un graphique qui contrôle la forme de ses erreurs."
+      }
+     ]
+    }
+   ],
+   "exemple": {
+    "titre": "Dans votre étude",
+    "variantes": [
+     {
+      "id": "indisponible",
+      "si": [
+       {
+        "variable": "r2_predit_disponible",
+        "op": "==",
+        "valeur": false
+       }
+      ],
+      "texte": "Votre modèle a R² = {r2}, mais le R² prédit ne peut pas être calculé avec ces essais. Ce R² seul ne prouve rien : ajoutez des essais avant de prévoir."
+     },
+     {
+      "id": "negatif",
+      "si": [
+       {
+        "variable": "r2_predit_val",
+        "op": "<",
+        "valeur": 0
+       }
+      ],
+      "texte": "R² = {r2}, mais R² prédit = {r2_predit}. Le modèle décrit vos essais sans savoir prévoir. N'utilisez pas ses prévisions pour choisir un réglage."
+     },
+     {
+      "id": "ecart",
+      "si": [
+       {
+        "variable": "ecart_ajuste_predit",
+        "op": ">",
+        "valeur": 0.2
+       }
+      ],
+      "texte": "R² ajusté = {r2_ajuste}, mais R² prédit = {r2_predit}. L'écart est trop grand : le modèle contient peut-être trop de termes. Confirmez toute prévision par des essais."
+     },
+     {
+      "id": "moyen",
+      "si": [
+       {
+        "variable": "r2_predit_val",
+        "op": "<",
+        "valeur": 0.5
+       }
+      ],
+      "texte": "R² = {r2} et R² prédit = {r2_predit}. Le modèle donne une tendance, mais une bonne part des écarts lui échappe. Un réglage oublié ou la mesure peuvent en être la cause."
+     },
+     {
+      "id": "bon",
+      "si": [
+       {
+        "variable": "r2_predit_val",
+        "op": ">=",
+        "valeur": 0.5
+       }
+      ],
+      "texte": "R² = {r2}, R² ajusté = {r2_ajuste}, R² prédit = {r2_predit}. Les chiffres sont cohérents : le modèle retrouve assez bien les essais qu'on lui cache."
+     }
+    ],
+    "complements": [
+     {
+      "id": "manque_ajustement",
+      "si": [
+       {
+        "variable": "manque_ajustement",
+        "op": "==",
+        "valeur": true
+       }
+      ],
+      "texte": "Attention : le test de manque d'ajustement montre qu'il manque un effet dans le modèle."
+     }
+    ],
+    "secours": "Regardez d'abord le R² prédit, puis son écart avec le R² ajusté."
+   },
+   "sources": [
+    {
+     "titre": "Aide de Minitab, R², R² ajusté et R² prédit",
+     "url": "https://support.minitab.com/en-us/minitab/help-and-how-to/statistical-modeling/doe/how-to/factorial/analyze-factorial-design/interpret-the-results/all-statistics-and-graphs/model-summary-table/"
+    },
+    {
+     "titre": "Base de connaissances du projet (simulations et recalculs)",
+     "url": "https://claude.ai/artifact/Qc7c4kqiFHS2YMPXinHfjx"
+    }
+   ]
+  },
+  {
+   "id": "residus_henry",
+   "etape": "qualite",
+   "titre": "Résidus et droite de Henry : les erreurs sont-elles normales ?",
+   "phrase_cle": "Un résidu est l'écart entre une mesure et la valeur calculée par le modèle. La droite de Henry vérifie que ces écarts se répartissent comme du hasard.",
+   "sections": [
+    {
+     "type": "utilite",
+     "titre": "À quoi ça sert",
+     "texte": "Les valeurs p et les intervalles supposent des erreurs réparties en cloche : beaucoup de petites, peu de grandes, sans ordre caché. Si ce n'est pas le cas, ces chiffres peuvent tromper."
+    },
+    {
+     "type": "lecture",
+     "titre": "Comment lire les graphiques",
+     "points": [
+      {
+       "mot": "Droite de Henry",
+       "texte": "des points proches de la droite sont bon signe. Une courbe nette ou un point très à l'écart demandent une vérification."
+      },
+      {
+       "mot": "Résidus selon la valeur calculée",
+       "texte": "un nuage sans forme est bon signe. Un entonnoir : l'erreur grandit avec la mesure. Un arc : il manque un effet."
+      },
+      {
+       "mot": "Résidus selon l'ordre des essais",
+       "texte": "une pente ou des vagues : quelque chose a dérivé pendant l'étude."
+      }
+     ]
+    },
+    {
+     "type": "pieges",
+     "titre": "Les pièges",
+     "points": [
+      {
+       "mot": "Y chercher la qualité du modèle",
+       "texte": "des points bien alignés peuvent aller avec un mauvais R². Il faut regarder les deux."
+      },
+      {
+       "mot": "Trop en demander à un petit plan",
+       "texte": "avec une quinzaine d'essais, des points un peu à côté de la droite sont courants."
+      },
+      {
+       "mot": "Supprimer l'essai qui gêne",
+       "texte": "cherchez d'abord la cause : saisie, mesure, matière, machine."
+      }
+     ]
+    }
+   ],
+   "exemple": {
+    "titre": "Dans votre étude",
+    "variantes": [
+     {
+      "id": "indisponible",
+      "si": [
+       {
+        "variable": "residus_disponibles",
+        "op": "==",
+        "valeur": false
+       }
+      ],
+      "texte": "Votre modèle passe exactement par tous vos essais : il ne reste aucun écart à examiner. Ajoutez des essais pour pouvoir faire ce contrôle."
+     },
+     {
+      "id": "simulation",
+      "si": [
+       {
+        "variable": "simulation",
+        "op": "==",
+        "valeur": true
+       }
+      ],
+      "texte": "Vos résultats viennent d'une simulation : les résidus montrent l'erreur du modèle, pas celle d'une mesure. La droite de Henry compte peu ici. Cherchez plutôt un arc dans le nuage de points."
+     },
+     {
+      "id": "grand_residu",
+      "si": [
+       {
+        "variable": "residu_max_val",
+        "op": ">",
+        "valeur": 2
+       }
+      ],
+      "texte": "L'essai {residu_essai} s'écarte le plus : {residu_mesure} mesuré, {residu_calcule} calculé. Son résidu standardisé est de {residu_max}, au-delà du repère de 2. Vérifiez-le sans le supprimer d'office : environ un essai sur vingt dépasse ce repère par hasard."
+     },
+     {
+      "id": "normal",
+      "si": [
+       {
+        "variable": "residu_max_val",
+        "op": "<=",
+        "valeur": 2
+       }
+      ],
+      "texte": "L'essai {residu_essai} s'écarte le plus : {residu_mesure} mesuré, {residu_calcule} calculé. Son résidu standardisé est de {residu_max}, sous le repère de 2. Aucun essai ne sort du lot."
+     }
+    ],
+    "complements": [
+     {
+      "id": "henry_anormale",
+      "si": [
+       {
+        "variable": "simulation",
+        "op": "==",
+        "valeur": false
+       },
+       {
+        "variable": "residus_disponibles",
+        "op": "==",
+        "valeur": true
+       },
+       {
+        "variable": "normalite_ok",
+        "op": "==",
+        "valeur": false
+       }
+      ],
+      "texte": "Le test de normalité signale un écart : regardez où les points quittent la droite de Henry."
+     },
+     {
+      "id": "henry_normale",
+      "si": [
+       {
+        "variable": "simulation",
+        "op": "==",
+        "valeur": false
+       },
+       {
+        "variable": "residus_disponibles",
+        "op": "==",
+        "valeur": true
+       },
+       {
+        "variable": "normalite_ok",
+        "op": "==",
+        "valeur": true
+       }
+      ],
+      "texte": "Le test de normalité ne signale rien d'anormal."
+     }
+    ],
+    "secours": "Regardez si les points suivent la droite, puis si l'un d'eux s'en détache nettement."
+   },
+   "sources": [
+    {
+     "titre": "NIST, droite de Henry des résidus",
+     "url": "https://www.itl.nist.gov/div898/handbook/pmd/section4/pmd445.htm"
+    },
+    {
+     "titre": "NIST, vérifier les hypothèses",
+     "url": "https://www.itl.nist.gov/div898/handbook/pri/section2/pri245.htm"
+    }
+   ]
+  },
+  {
+   "id": "effets",
+   "etape": "effets",
+   "titre": "Effets : quel réglage compte le plus ?",
+   "phrase_cle": "L'effet d'un réglage, c'est ce que le résultat gagne ou perd quand ce réglage va du bas au haut de sa plage.",
+   "sections": [
+    {
+     "type": "utilite",
+     "titre": "À quoi ça sert",
+     "texte": "L'ANOVA dit si un effet est réel. Cette étape donne sa taille et son sens, dans l'unité de votre mesure. Vous savez ainsi quoi régler en premier."
+    },
+    {
+     "type": "lecture",
+     "titre": "Comment lire les graphiques",
+     "points": [
+      {
+       "mot": "Une droite qui monte ou descend",
+       "texte": "le résultat suit le réglage. Plus elle est pentue, plus le réglage compte."
+      },
+      {
+       "mot": "Une ligne presque plate",
+       "texte": "le réglage change peu le résultat."
+      },
+      {
+       "mot": "Une courbe",
+       "texte": "le meilleur réglage est peut-être au milieu de la plage."
+      },
+      {
+       "mot": "Le diagramme de Pareto",
+       "texte": "il classe les effets. Les barres qui dépassent la ligne du seuil sont démontrées."
+      }
+     ]
+    },
+    {
+     "type": "pieges",
+     "titre": "Les pièges",
+     "points": [
+      {
+       "mot": "Comparer sans regarder les plages",
+       "texte": "une plage plus large donne souvent un effet plus grand."
+      },
+      {
+       "mot": "Oublier les interactions",
+       "texte": "un effet affiché est une moyenne. Si deux réglages interagissent, lisez d'abord l'étape Interactions."
+      },
+      {
+       "mot": "Prolonger la droite",
+       "texte": "en dehors de vos plages, aucun essai ne dit ce qui se passe."
+      }
+     ]
+    }
+   ],
+   "exemple": {
+    "titre": "Dans votre étude",
+    "variantes": [
+     {
+      "id": "choix",
+      "si": [
+       {
+        "variable": "n_facteurs_actifs",
+        "op": ">=",
+        "valeur": 1
+       },
+       {
+        "variable": "facteur_fort_est_choix",
+        "op": "==",
+        "valeur": true
+       }
+      ],
+      "texte": "« {facteur_fort} » compte le plus : « {reponse} » est plus élevé de {effet_fort} avec {fort_haut} qu'avec {fort_bas}, sans toucher aux autres réglages."
+     },
+     {
+      "id": "courbe",
+      "si": [
+       {
+        "variable": "n_facteurs_actifs",
+        "op": ">=",
+        "valeur": 1
+       },
+       {
+        "variable": "facteur_fort_courbe",
+        "op": "==",
+        "valeur": true
+       }
+      ],
+      "texte": "« {facteur_fort} » compte le plus. De {fort_bas} à {fort_haut}, « {reponse} » {sens_fort} de {effet_fort}, sans toucher aux autres réglages. Le trajet est une courbe : regardez aussi ce qui se passe entre les deux."
+     },
+     {
+      "id": "droite",
+      "si": [
+       {
+        "variable": "n_facteurs_actifs",
+        "op": ">=",
+        "valeur": 1
+       }
+      ],
+      "texte": "« {facteur_fort} » compte le plus. De {fort_bas} à {fort_haut}, « {reponse} » {sens_fort} de {effet_fort}, sans toucher aux autres réglages."
+     },
+     {
+      "id": "aucun",
+      "si": [
+       {
+        "variable": "n_facteurs_actifs",
+        "op": "==",
+        "valeur": 0
+       }
+      ],
+      "texte": "Aucun réglage n'a d'effet démontré sur « {reponse} ». Les pentes que vous voyez peuvent venir du hasard : ne réglez rien d'après ces graphiques."
+     }
+    ],
+    "complements": [
+     {
+      "id": "depend",
+      "si": [
+       {
+        "variable": "facteur_fort_interagit",
+        "op": "==",
+        "valeur": true
+       }
+      ],
+      "texte": "Cet écart change avec un autre réglage : voyez l'étape Interactions."
+     },
+     {
+      "id": "second",
+      "si": [
+       {
+        "variable": "n_facteurs_actifs",
+        "op": ">=",
+        "valeur": 2
+       }
+      ],
+      "texte": "Vient ensuite « {facteur_second} », avec un écart de {effet_second}."
+     }
+    ],
+    "secours": "Cherchez la ligne la plus pentue : c'est le réglage qui change le plus le résultat."
+   },
+   "sources": [
+    {
+     "titre": "Aide de Minitab, lire une analyse factorielle",
+     "url": "https://support.minitab.com/en-us/minitab/help-and-how-to/statistical-modeling/doe/how-to/factorial/analyze-factorial-design/interpret-the-results/key-results/"
+    },
+    {
+     "titre": "Base de connaissances du projet (simulations et recalculs)",
+     "url": "https://claude.ai/artifact/Qc7c4kqiFHS2YMPXinHfjx"
+    }
+   ]
+  },
+  {
+   "id": "interactions",
+   "etape": "interactions",
+   "titre": "Interactions : quels réglages agissent ensemble ?",
+   "phrase_cle": "Deux réglages interagissent quand l'effet de l'un dépend de la valeur de l'autre.",
+   "sections": [
+    {
+     "type": "utilite",
+     "titre": "À quoi ça sert",
+     "texte": "Pensez à un gâteau : le bon temps de cuisson dépend de la température du four. Donner l'un sans l'autre n'a pas de sens. Deux réglages qui interagissent se choisissent donc ensemble."
+    },
+    {
+     "type": "lecture",
+     "titre": "Comment lire le graphique",
+     "points": [
+      {
+       "mot": "Chaque droite",
+       "texte": "elle correspond à une valeur du second réglage."
+      },
+      {
+       "mot": "Droites presque parallèles",
+       "texte": "pas d'interaction visible."
+      },
+      {
+       "mot": "Droites de pentes différentes",
+       "texte": "une interaction est possible. Le calcul dit si elle est nette."
+      },
+      {
+       "mot": "Droites qui se croisent",
+       "texte": "le meilleur choix pour un réglage s'inverse selon l'autre."
+      }
+     ]
+    },
+    {
+     "type": "pieges",
+     "titre": "Les pièges",
+     "points": [
+      {
+       "mot": "Juger à l'œil",
+       "texte": "de petites différences de pente viennent souvent du hasard. Fiez-vous au verdict affiché."
+      },
+      {
+       "mot": "Écarter un réglage trop vite",
+       "texte": "son effet moyen peut être nul alors qu'il agit fortement, dans un sens puis dans l'autre."
+      },
+      {
+       "mot": "Demander trop au plan",
+       "texte": "certains plans mélangent les interactions entre elles ou avec les effets. Le logiciel affiche alors « Impossible à dire »."
+      }
+     ]
+    }
+   ],
+   "exemple": {
+    "titre": "Dans votre étude",
+    "variantes": [
+     {
+      "id": "nette",
+      "si": [
+       {
+        "variable": "n_interactions_nettes",
+        "op": ">=",
+        "valeur": 1
+       }
+      ],
+      "texte": "« {inter_a} » et « {inter_b} » interagissent. Quand « {inter_a} » passe de {a_bas} à {a_haut}, « {reponse} » {sens_b_bas} si « {inter_b} » est à {b_bas}, et {sens_b_haut} s'il est à {b_haut}."
+     },
+     {
+      "id": "impossible",
+      "si": [
+       {
+        "variable": "n_paires",
+        "op": ">=",
+        "valeur": 1
+       },
+       {
+        "variable": "toutes_paires_inconnues",
+        "op": "==",
+        "valeur": true
+       }
+      ],
+      "texte": "Votre plan ne permet pas de dire quels réglages interagissent. Un second plan, limité aux réglages qui comptent, pourra le montrer."
+     },
+     {
+      "id": "piste",
+      "si": [
+       {
+        "variable": "n_interactions_pistes",
+        "op": ">=",
+        "valeur": 1
+       }
+      ],
+      "texte": "Une piste : « {piste_a} » et « {piste_b} » semblent interagir, mais ce n'est pas démontré. En testant plusieurs paires, le hasard en fait parfois ressortir une. Vérifiez-la par quelques essais de plus."
+     },
+     {
+      "id": "aucune_parmi_visibles",
+      "si": [
+       {
+        "variable": "certaines_paires_inconnues",
+        "op": "==",
+        "valeur": true
+       },
+       {
+        "variable": "n_interactions_nettes",
+        "op": "==",
+        "valeur": 0
+       }
+      ],
+      "texte": "Aucune interaction nette parmi les paires que votre plan permet de juger. Les autres restent inconnues : vérifiez votre réglage final par des essais de confirmation."
+     },
+     {
+      "id": "rien",
+      "si": [
+       {
+        "variable": "n_paires",
+        "op": ">=",
+        "valeur": 1
+       },
+       {
+        "variable": "n_interactions_nettes",
+        "op": "==",
+        "valeur": 0
+       },
+       {
+        "variable": "n_facteurs_actifs",
+        "op": "==",
+        "valeur": 0
+       }
+      ],
+      "texte": "Aucune interaction nette sur « {reponse} », et aucun effet démontré non plus. Des droites qui semblent se croiser peuvent venir du hasard."
+     },
+     {
+      "id": "aucune",
+      "si": [
+       {
+        "variable": "n_paires",
+        "op": ">=",
+        "valeur": 1
+       },
+       {
+        "variable": "n_interactions_nettes",
+        "op": "==",
+        "valeur": 0
+       }
+      ],
+      "texte": "Aucune interaction nette sur « {reponse} ». Une petite interaction a pu passer inaperçue. Vous pouvez choisir chaque réglage séparément, puis vérifier le résultat par des essais de confirmation."
+     }
+    ],
+    "complements": [
+     {
+      "id": "croisement",
+      "si": [
+       {
+        "variable": "n_interactions_nettes",
+        "op": ">=",
+        "valeur": 1
+       },
+       {
+        "variable": "droites_croisees",
+        "op": "==",
+        "valeur": true
+       }
+      ],
+      "texte": "Les droites se croisent : ne réglez jamais l'un sans regarder l'autre."
+     },
+     {
+      "id": "certaines_inconnues",
+      "si": [
+       {
+        "variable": "n_interactions_nettes",
+        "op": ">=",
+        "valeur": 1
+       },
+       {
+        "variable": "certaines_paires_inconnues",
+        "op": "==",
+        "valeur": true
+       }
+      ],
+      "texte": "Pour certaines paires, votre plan ne permet pas de conclure."
+     }
+    ],
+    "secours": "Comparez les pentes : plus elles diffèrent, plus les deux réglages dépendent l'un de l'autre."
+   },
+   "sources": [
+    {
+     "titre": "Aide de Minitab, qu'est-ce qu'une interaction ?",
+     "url": "https://support.minitab.com/en-us/minitab/help-and-how-to/statistical-modeling/anova/supporting-topics/anova-models/what-is-an-interaction/"
+    },
+    {
+     "titre": "Base de connaissances du projet (simulations et recalculs)",
+     "url": "https://claude.ai/artifact/Qc7c4kqiFHS2YMPXinHfjx"
+    }
+   ]
+  },
+  {
+   "id": "surfaces",
+   "etape": "surfaces",
+   "titre": "Surfaces de réponse : où est la bonne zone ?",
+   "phrase_cle": "C'est une carte du résultat calculé pour toutes les combinaisons de deux réglages.",
+   "sections": [
+    {
+     "type": "utilite",
+     "titre": "À quoi ça sert",
+     "texte": "Elle montre où se trouve la bonne zone, et si elle est large. Une zone large est précieuse : une petite dérive de la machine y change peu le résultat."
+    },
+    {
+     "type": "lecture",
+     "titre": "Comment lire la carte",
+     "points": [
+      {
+       "mot": "Les lignes",
+       "texte": "comme sur une carte de randonnée, chaque ligne relie des points de même valeur."
+      },
+      {
+       "mot": "Lignes serrées ou écartées",
+       "texte": "serrées, le résultat change vite. Écartées, il est stable."
+      },
+      {
+       "mot": "Des anneaux",
+       "texte": "un sommet ou un creux se trouve dans vos plages."
+      },
+      {
+       "mot": "Des bandes",
+       "texte": "le résultat monte ou descend d'un bord à l'autre. Le meilleur réglage est sur un bord."
+      }
+     ]
+    },
+    {
+     "type": "pieges",
+     "titre": "Les pièges",
+     "points": [
+      {
+       "mot": "Oublier les autres réglages",
+       "texte": "la carte n'en montre que deux. Les autres sont fixés, et la carte peut changer si vous les bougez."
+      },
+      {
+       "mot": "La prendre pour des mesures",
+       "texte": "c'est un calcul. Elle ne vaut pas mieux que le R² prédit."
+      },
+      {
+       "mot": "Chercher un sommet avec deux niveaux",
+       "texte": "sans essais au milieu des plages, le modèle ne peut pas en montrer."
+      }
+     ]
+    }
+   ],
+   "exemple": {
+    "titre": "Dans votre étude",
+    "variantes": [
+     {
+      "id": "creux",
+      "si": [
+       {
+        "variable": "minimum_interieur",
+        "op": "==",
+        "valeur": true
+       }
+      ],
+      "texte": "Carte de « {carte_x} » et « {carte_y} », les autres réglages étant fixés. « {reponse} » va de {carte_min} à {carte_max}. Le creux est à l'intérieur de la carte, vers {min_x} et {min_y}."
+     },
+     {
+      "id": "sommet",
+      "si": [
+       {
+        "variable": "maximum_interieur",
+        "op": "==",
+        "valeur": true
+       }
+      ],
+      "texte": "Carte de « {carte_x} » et « {carte_y} », les autres réglages étant fixés. « {reponse} » va de {carte_min} à {carte_max}. Le sommet est à l'intérieur de la carte, vers {max_x} et {max_y}."
+     },
+     {
+      "id": "bord",
+      "si": [
+       {
+        "variable": "minimum_interieur",
+        "op": "==",
+        "valeur": false
+       },
+       {
+        "variable": "maximum_interieur",
+        "op": "==",
+        "valeur": false
+       }
+      ],
+      "texte": "Carte de « {carte_x} » et « {carte_y} », les autres réglages étant fixés. « {reponse} » va de {carte_min} (à {min_x} et {min_y}) à {carte_max} (à {max_x} et {max_y}). Ces deux points sont sur un bord : aller plus loin demanderait de nouveaux essais."
+     }
+    ],
+    "complements": [
+     {
+      "id": "peu_fiable",
+      "si": [
+       {
+        "variable": "r2_predit_val",
+        "op": "<",
+        "valeur": 0
+       }
+      ],
+      "texte": "Le R² prédit est négatif : ne choisissez pas un réglage sur cette carte."
+     }
+    ],
+    "secours": "Choisissez deux réglages chiffrés pour afficher leur carte, de préférence ceux qui comptent le plus."
+   },
+   "sources": [
+    {
+     "titre": "NIST, courbes de niveau",
+     "url": "https://www.itl.nist.gov/div898/handbook/pri/section5/pri59a.htm"
+    },
+    {
+     "titre": "Base de connaissances du projet (simulations et recalculs)",
+     "url": "https://claude.ai/artifact/Qc7c4kqiFHS2YMPXinHfjx"
+    }
+   ]
+  },
+  {
+   "id": "reglage_optimal",
+   "etape": "reglage",
+   "titre": "Réglage conseillé : le meilleur compromis",
+   "phrase_cle": "C'est le réglage qui répond le mieux à vos objectifs, d'après le modèle.",
+   "sections": [
+    {
+     "type": "utilite",
+     "titre": "À quoi ça sert",
+     "texte": "Améliorer une mesure peut en dégrader une autre. Le logiciel calcule le résultat de milliers de combinaisons, leur donne une note et garde la meilleure."
+    },
+    {
+     "type": "lecture",
+     "titre": "Comment lire la note",
+     "points": [
+      {
+       "mot": "La désirabilité",
+       "texte": "une note de 0 à 1. À 1, l'objectif est atteint. À 0, le résultat est à la limite acceptée ou au-delà."
+      },
+      {
+       "mot": "La note globale",
+       "texte": "elle réunit toutes vos mesures. Si une seule est à 0, la note globale tombe à 0, ou presque."
+      },
+      {
+       "mot": "Les réglages suivants",
+       "texte": "s'ils ont presque la même note, prenez le plus rapide ou le moins cher."
+      }
+     ]
+    },
+    {
+     "type": "pieges",
+     "titre": "Les pièges",
+     "points": [
+      {
+       "mot": "Croire la note sur parole",
+       "texte": "elle juge le résultat calculé, pas la fiabilité du modèle. Vérifiez le R² prédit."
+      },
+      {
+       "mot": "Oublier la variation",
+       "texte": "si la moyenne prévue touche juste la limite, une partie des pièces la dépassera."
+      },
+      {
+       "mot": "Fixer les limites au hasard",
+       "texte": "elles décident du résultat. Partez du besoin réel de la pièce."
+      }
+     ]
+    }
+   ],
+   "exemple": {
+    "titre": "Dans votre étude",
+    "variantes": [
+     {
+      "id": "echec",
+      "si": [
+       {
+        "variable": "desirabilite_min_val",
+        "op": "<=",
+        "valeur": 0
+       }
+      ],
+      "texte": "Le meilleur réglage trouvé est {reglage_conseille}, mais il ne respecte pas toutes vos limites. Le modèle prévoit {previsions}. Revoyez les limites, ou élargissez les plages par de nouveaux essais."
+     },
+     {
+      "id": "atteint",
+      "si": [
+       {
+        "variable": "desirabilite_min_val",
+        "op": ">=",
+        "valeur": 0.99
+       }
+      ],
+      "texte": "Réglage conseillé : {reglage_conseille}. Le modèle prévoit {previsions}. La note globale est de {desirabilite} : tous vos objectifs sont atteints par le calcul."
+     },
+     {
+      "id": "compromis",
+      "si": [
+       {
+        "variable": "desirabilite_min_val",
+        "op": ">",
+        "valeur": 0
+       }
+      ],
+      "texte": "Réglage conseillé : {reglage_conseille}. Le modèle prévoit {previsions}. La note globale est de {desirabilite} : en moyenne, vos limites sont respectées, sans atteindre tout à fait chaque cible."
+     }
+    ],
+    "complements": [
+     {
+      "id": "bord",
+      "si": [
+       {
+        "variable": "reglages_au_bord",
+        "op": ">=",
+        "valeur": 1
+       }
+      ],
+      "texte": "À la limite de la plage étudiée : {liste_au_bord}. Le meilleur réglage est peut-être au-delà, mais aucun essai ne le montre."
+     },
+     {
+      "id": "peu_fiable",
+      "si": [
+       {
+        "variable": "r2_predit_val",
+        "op": "<",
+        "valeur": 0
+       }
+      ],
+      "texte": "Le R² prédit est négatif : ce réglage n'est qu'une piste."
+     }
+    ],
+    "secours": "Indiquez pour chaque mesure un objectif et une limite : le logiciel calculera le meilleur compromis."
+   },
+   "sources": [
+    {
+     "titre": "NIST, désirabilité",
+     "url": "https://www.itl.nist.gov/div898/handbook/pri/section5/pri5322.htm"
+    }
+   ]
+  },
+  {
+   "id": "prediction_confirmation",
+   "etape": "prediction",
+   "titre": "Prédiction et essais de confirmation",
+   "phrase_cle": "Une prévision reste un calcul. Seuls de vrais essais au réglage choisi la confirment.",
+   "sections": [
+    {
+     "type": "utilite",
+     "titre": "À quoi ça sert",
+     "texte": "Le réglage conseillé n'a souvent jamais été essayé. Trois essais suffisent en général pour vérifier que la machine fait bien ce que le modèle annonce."
+    },
+    {
+     "type": "lecture",
+     "titre": "Comment lire la prévision",
+     "points": [
+      {
+       "mot": "La valeur prévue",
+       "texte": "la moyenne attendue à ce réglage."
+      },
+      {
+       "mot": "L'intervalle de confiance",
+       "texte": "où se trouve probablement cette moyenne."
+      },
+      {
+       "mot": "L'intervalle de prévision",
+       "texte": "où tombera probablement un nouvel essai. Il est plus large, car chaque essai varie."
+      },
+      {
+       "mot": "La confirmation",
+       "texte": "la moyenne de vos essais doit tomber dans l'intervalle de prévision calculé pour ce nombre d'essais."
+      }
+     ]
+    },
+    {
+     "type": "pieges",
+     "titre": "Les pièges",
+     "points": [
+      {
+       "mot": "Mesurer trois fois la même pièce",
+       "texte": "refaites trois vrais essais, en remettant les réglages à chaque fois."
+      },
+      {
+       "mot": "Se contenter d'un intervalle très large",
+       "texte": "presque tout résultat y tombe : le confirmer n'apprend rien."
+      },
+      {
+       "mot": "Prévoir hors des plages",
+       "texte": "aucun essai n'y a été fait, l'intervalle n'y protège plus."
+      }
+     ]
+    }
+   ],
+   "exemple": {
+    "titre": "Dans votre étude",
+    "variantes": [
+     {
+      "id": "simulation",
+      "si": [
+       {
+        "variable": "simulation",
+        "op": "==",
+        "valeur": true
+       }
+      ],
+      "texte": "Le modèle prévoit {prevision} pour « {reponse} ». Vérifiez-le par quelques calculs en dehors du plan. L'erreur habituelle du modèle est d'environ {erreur_prevision}. Une simulation ne remplace pas un essai réel sur la machine."
+     },
+     {
+      "id": "confirme",
+      "si": [
+       {
+        "variable": "confirmation",
+        "op": "==",
+        "valeur": "oui"
+       }
+      ],
+      "texte": "Prévu : {prevision}. Mesuré : {moyenne_confirmation} en moyenne sur {n_confirmation}, dans l'intervalle de {conf_bas} à {conf_haut}. La prévision est confirmée."
+     },
+     {
+      "id": "non_confirme",
+      "si": [
+       {
+        "variable": "confirmation",
+        "op": "==",
+        "valeur": "non"
+       }
+      ],
+      "texte": "Prévu : {prevision}. Mesuré : {moyenne_confirmation} en moyenne sur {n_confirmation}, en dehors de l'intervalle de {conf_bas} à {conf_haut}. Vérifiez la matière, la mesure et la stabilité de la machine avant d'adopter ce réglage."
+     },
+     {
+      "id": "a_faire",
+      "si": [
+       {
+        "variable": "confirmation",
+        "op": "==",
+        "valeur": "a_faire"
+       }
+      ],
+      "texte": "Au réglage choisi, le modèle prévoit {prevision} pour « {reponse} ». Faites trois essais : leur moyenne devrait tomber entre {conf_bas} et {conf_haut}, avec {niveau_confiance} de confiance si le modèle est juste."
+     }
+    ],
+    "complements": [
+     {
+      "id": "peu_fiable",
+      "si": [
+       {
+        "variable": "r2_predit_val",
+        "op": "<",
+        "valeur": 0
+       }
+      ],
+      "texte": "Le R² prédit est négatif : ne vous fiez pas à cette prévision seule."
+     },
+     {
+      "id": "peu_essais",
+      "si": [
+       {
+        "variable": "confirmation",
+        "op": "!=",
+        "valeur": "a_faire"
+       },
+       {
+        "variable": "n_confirmation_val",
+        "op": "<",
+        "valeur": 3
+       }
+      ],
+      "texte": "Avec moins de trois essais, cette vérification reste fragile."
+     }
+    ],
+    "secours": "Choisissez un réglage, notez la prévision, puis comparez-la à la moyenne de trois essais."
+   },
+   "sources": [
+    {
+     "titre": "NIST, essais de confirmation",
+     "url": "https://www.itl.nist.gov/div898/handbook/pri/section4/pri46.htm"
+    },
+    {
+     "titre": "NIST, interpréter les résultats",
+     "url": "https://www.itl.nist.gov/div898/handbook/pri/section4/pri45.htm"
+    },
+    {
+     "titre": "Base de connaissances du projet (simulations et recalculs)",
+     "url": "https://claude.ai/artifact/Qc7c4kqiFHS2YMPXinHfjx"
+    }
+   ]
+  }
+ ]
+}
