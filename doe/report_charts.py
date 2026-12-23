@@ -321,6 +321,41 @@ def _along(result: DOEModelResult, factor: str, setting: dict[str, Any]) -> pd.D
     return result.predict_physical(frame[result.factors], alpha=result.config.alpha)
 
 
+def runs_chart(
+    models: dict[str, DOEModelResult],
+    goals: dict[str, ResponseGoal],
+    theme: ReportTheme,
+    width: float,
+    units: dict[str, str] | None = None,
+) -> Drawing:
+    """Les mesures dans l'ordre de réalisation, avec la limite demandée s'il y en a une."""
+    units = units or {}
+    left, high = 34.0, 62.0
+    row_height = high + 38
+    pen = _Pen(width, row_height * len(models) + 12, theme)
+    for row, (response, result) in enumerate(models.items()):
+        values = result.clean_original[response].to_numpy(dtype=float)
+        goal = goals.get(response)
+        limits = sorted({goal.lower, goal.upper} if goal.goal == "target" else {goal.target}) if goal else []
+        order = np.arange(1, len(values) + 1)
+        box = (left, pen.drawing.height - (row + 1) * row_height + 12, width - left - 6, high)
+        panel = _Panel(pen, box, (0.4, len(values) + 0.6), _padded(np.append(values, limits), 0.1))
+        step = max(1, -(-len(values) // 25))
+        panel.frame(
+            y_name=with_unit(response, units.get(response, "")),
+            x_ticks=[(number, str(number)) for number in order[::step]],
+            y_count=4,
+        )
+        for limit in limits:
+            pen.line([panel.at(place, limit) for place in panel.x_range], theme.limit, 1.1, [4, 3])
+        if limits:
+            name = "pointillés : limites demandées" if len(limits) > 1 else "pointillé : limite demandée"
+            pen.text(width - 6, panel.y + high + 8, name, color=theme.ink_soft, anchor="end")
+        for number, value in zip(order, values):
+            pen.dot(*panel.at(number, value), theme.primary)
+    return pen.drawing
+
+
 # --- Étape 1 : analyse de variance -------------------------------------------------------------
 
 

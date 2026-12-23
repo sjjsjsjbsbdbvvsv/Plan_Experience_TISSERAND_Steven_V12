@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 
 from . import VERSION, cours
 from . import etude as study_tools
+from .dossier import clean_answers, questions
 from .etude import Library, UserError
 from .export import excel_file, pdf_file
 from .resultats import Analysis
@@ -294,6 +295,25 @@ class Session:
         if study != self.study:
             self._change(study)
         return {"checks": checks, "undo": len(self.past)}
+
+    def do_questions(self) -> dict[str, Any]:
+        """Questions de contexte pour le rapport, avec les réponses déjà données."""
+        study = self._current()
+        return {
+            "questions": [
+                {
+                    "id": item.id,
+                    "text": item.text,
+                    "example": item.example,
+                    "answer": study["context"].get(item.id, ""),
+                }
+                for item in questions(study)
+            ]
+        }
+
+    def do_context(self, answers: dict[str, Any]) -> dict[str, Any]:
+        """Enregistre les réponses. Elles ne changent ni le plan ni les calculs."""
+        return self._change({**self._current(), "context": clean_answers(answers)})
 
     def do_export(self, kind: str) -> dict[str, Any]:
         study = self._current()

@@ -96,6 +96,7 @@ def blank_study() -> dict[str, Any]:
         "format": FORMAT,
         "name": "",
         "purpose": "",
+        "context": {},
         "source": None,
         "factors": [blank_factor(), blank_factor()],
         "responses": [blank_response()],

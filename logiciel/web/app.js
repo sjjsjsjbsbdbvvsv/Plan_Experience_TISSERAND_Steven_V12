@@ -374,10 +374,20 @@ async function showChecks(values) {
 /* Rapport ---------------------------------------------------------------- */
 HTML.rapport = async () => {
   await need();
-  return `<div class="pg"><div><h1>Partager les résultats</h1><p class="lead">Le rapport suit l'ordre de l'analyse, de l'ANOVA à la prédiction.</p></div>
-<div class="two"><div class="stack"><h2>Rapport PDF</h2><p>Conclusions, tableau d'ANOVA, graphiques, réglage conseillé, confirmation et liste des essais.</p><div><button class="go" data-export="pdf">Créer le rapport PDF</button></div></div>
+  const { questions } = await api("questions");
+  return `<div class="pg"><div><h1>Partager les résultats</h1><p class="lead">Le rapport raconte toute l'étude : pourquoi, quels réglages, quel plan, les mesures, l'analyse et la conclusion.</p></div>
+<fieldset><legend>Ce que le logiciel ne peut pas deviner</legend><p>Vos réponses sont ajoutées au rapport. Une question sans réponse n'y apparaît pas.</p><div class="two">${questions.map(q => `<label>${esc(q.text)}<textarea data-ctx="${q.id}" rows="2" maxlength="1000" placeholder="Exemple : ${esc(q.example)}">${esc(q.answer)}</textarea></label>`).join("")}</div></fieldset>
+<div class="two"><div class="stack"><h2>Rapport PDF</h2><p>L'étude complète, à transmettre ou à archiver.</p><div><button class="go" data-export="pdf">Créer le rapport PDF</button></div></div>
 <div class="stack"><h2>Fichier Excel</h2><p>Les essais et leurs mesures, dans l'ordre de réalisation.</p><div><button data-export="excel">Créer le fichier Excel</button></div></div></div><p id="done" role="status"></p></div>`;
 };
+
+let saving = Promise.resolve();
+const saveContext = () => saving = saving.catch(() => {}).then(async () => {
+  const boxes = $$("[data-ctx]"); if (!boxes.length) return;
+  const answers = Object.fromEntries(boxes.map(b => [b.dataset.ctx, b.value]));
+  if (boxes.every(b => b.value.trim() === (state.study.context[b.dataset.ctx] ?? ""))) return;
+  state = await api("context", { answers }); frame();
+});
 
 /* Actions ---------------------------------------------------------------- */
 const CLICK = {
@@ -396,6 +406,7 @@ const CLICK = {
   export: async b => {
     b.disabled = true;
     try {
+      await saveContext();
       const a = await api("export", { kind: b.dataset.export }), d = $("#done");
       if (d) d.innerHTML = nice(`« ${esc(a.name)} » est enregistré. <button class="link" data-show="export">Ouvrir le fichier</button> <button class="link" data-show="folder">Ouvrir le dossier</button>`); else { toast(`« ${a.name} » est enregistré dans vos documents.`); await api("show", { target: "export" }); }
     } finally { b.disabled = false; }
@@ -423,7 +434,8 @@ document.addEventListener("input", e => {
 });
 document.addEventListener("change", guard(async e => {
   const t = e.target, d = t.dataset;
-  if (d.f) { if (t.type === "checkbox") setPath(d.f, t.checked); else if (t.tagName === "SELECT") await render(); }
+  if (d.ctx) await saveContext();
+  else if (d.f) { if (t.type === "checkbox") setPath(d.f, t.checked); else if (t.tagName === "SELECT") await render(); }
   else if (d.need) { const needs = { ...state.study.needs, [d.need]: t.type === "checkbox" ? t.checked : t.value }; await change("describe", { description: { needs } }); advice = null; chosen = 0; await render(); }
   else if (d.set != null && t.tagName === "SELECT") { settings[state.study.factors[d.set].name] = t.value; refresh(); }
   else if (d.axis) { const i = +d.axis; if (axes[1 - i] === t.value) axes[1 - i] = axes[i]; axes[i] = t.value; await render(); }
