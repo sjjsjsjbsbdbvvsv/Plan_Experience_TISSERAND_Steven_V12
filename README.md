@@ -1,4 +1,16 @@
-# Plan d'Expérience TISSERAND — V13 (moteur)
+# Plan d'Expérience TISSERAND — V13
+
+## Logiciel Windows
+
+Le dossier `logiciel/` contient le logiciel Windows, et `installateur/` ce qui fabrique son fichier `.exe`.
+
+- **Essayer sans installer :** `pip install -r installateur/requirements.txt`, puis `python -m logiciel`.
+- **Fabriquer l'installateur, sous Windows :** `pyinstaller installateur/plan_experience.spec`, puis `ISCC /DVersion=13.0.0 installateur\plan_experience.iss`.
+- **Sur GitHub :** l'action « Logiciel Windows » le fabrique, l'installe sur une machine neuve et y fait une étude complète.
+
+Les études sont enregistrées dans le dossier Documents de l'utilisateur et ne quittent pas le PC.
+
+## Application Streamlit (ancienne interface)
 
 Application Streamlit destinée à préparer, exécuter, analyser et optimiser des plans d'expériences industriels, avec un parcours particulièrement adapté à l'injection plastique.
 

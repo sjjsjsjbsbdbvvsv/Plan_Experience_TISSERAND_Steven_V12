@@ -129,3 +129,27 @@ jobs:
           path: |
             captures
             installation.log
+
+  depot:
+    # Brouillon de version : visible seulement par le propriétaire du dépôt, jamais publié ici.
+    needs: [installateur, essai]
+    if: always() && needs.installateur.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: recu
+      - run: |
+          cd recu && (cd captures && zip -qr ../captures.zip .)
+          for id in $(gh api "repos/$GH_REPO/releases" --jq '.[] | select(.draft and .name == "Essai automatique du logiciel Windows") | .id'); do
+            gh api -X DELETE "repos/$GH_REPO/releases/$id"
+          done
+          gh release create essai-windows --draft --prerelease --target "$GITHUB_SHA" \
+            --title "Essai automatique du logiciel Windows" \
+            --notes "Essai sur Windows : ${{ needs.essai.result }}. Version $GITHUB_SHA." \
+            installateur/*.exe captures.zip

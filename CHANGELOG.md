@@ -1,5 +1,16 @@
 # Historique des évolutions
 
+## V13.0.0 : logiciel Windows
+
+- Nouveau logiciel dans `logiciel/`, avec son installateur : il s'ouvre dans sa propre fenêtre, sans Internet ni Python à installer.
+- Parcours : décrire, choisir le plan, saisir les essais, lire les résultats, créer le rapport.
+- Résultats dans l'ordre de l'analyse : ANOVA, qualité, effets, interactions, surfaces, réglage conseillé, prédiction. Chaque étape a trois onglets : Résultat, Détail et Comprendre.
+- Chaque mesure est enregistrée aussitôt dans Documents. « Annuler » revient en arrière.
+- Import Excel ou CSV avec aperçu, où chaque ligne retrouve son essai même si le fichier a été trié.
+- Étude d'exemple : mesures publiées par Hoang, Pham et Tran (Scientific Reports, 2026, licence CC BY).
+- Les tests de variance constante et d'indépendance des résidus tiennent compte de la taille du plan. Sur un plan 2³ répété sans défaut, le premier alertait à tort dans environ 32 % des cas, contre 5 % attendus.
+- Les graphiques de résidus utilisent le même résidu standardisé que les tableaux.
+
 ## V13.0.0a1 : moteur de calcul
 
 ### Aide au choix et à la lecture

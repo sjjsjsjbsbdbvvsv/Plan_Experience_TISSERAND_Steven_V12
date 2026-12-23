@@ -86,7 +86,7 @@ async function render(top) {
   await AFTER[view]?.();
   main.dataset.ready = mine;
 }
-async function go(target) { if (!await leave()) return; if (target !== "accueil" && !state.study) return; view = target; if (target === "resultats") { step = 0; tab = "resultat"; } if (target === "essais") firstEmpty(); await render(true); main.focus({ preventScroll: true }); }
+async function go(target) { $("#toast").classList.remove("on"); if (!await leave()) return; if (target !== "accueil" && !state.study) return; view = target; if (target === "resultats") { step = 0; tab = "resultat"; } if (target === "essais") firstEmpty(); await render(true); main.focus({ preventScroll: true }); }
 async function leave() { if (view !== "decrire" || !state.study) return true; return saveDescription(); }
 
 /* Accueil ---------------------------------------------------------------- */
