@@ -12,7 +12,7 @@ import pytest
 
 from logiciel import cours
 from logiciel.dossier import write_story
-from logiciel.etude import Library, UserError, safe_name
+from logiciel.etude import Library, UserError, advice_for, safe_name
 from logiciel.serveur import Session, start
 
 
@@ -264,4 +264,35 @@ def test_study_without_effect_gives_no_advice(session):
     noise = [10.2, 9.7, 10.1, 9.9, 10.3, 9.8, 10.0, 10.1, 9.6]
     fill(session, lambda i, s: noise[i % 9])
     assert "ne démontre l'effet d'aucun réglage" in _story(session).summary.lead
+    session.do_export("pdf")
+
+
+def test_impossible_plan_is_explained_and_never_breaks_the_report(session, measured):
+    kept = measured.do_describe({"needs": {"goal": "robustesse", "maximum_runs": 20}})
+    assert kept["study"]["runs"]
+    hard = [{**measured.study["factors"][0], "hard": True}, *measured.study["factors"][1:]]
+    with pytest.raises(UserError, match="difficile à changer"):
+        advice_for({**measured.study, "factors": hard})
+    study = {**measured.study, "factors": hard}
+    assert write_story(study, measured._analyse()).opening[2].bullets == []
+
+
+def test_a_plan_too_small_to_analyse_is_never_offered(session):
+    session.do_new()
+    describe(session, factors=[{"name": "A", "kind": "categorical", "levels": "X, Y, Z"}], needs={"goal": "comprendre", "simulation": True})
+    with pytest.raises(UserError, match="comparez-les directement"):
+        session.do_advice()
+
+
+def test_simulation_with_one_number_never_repeats_a_run(session):
+    session.do_new()
+    one = [{"name": "Épaisseur", "kind": "quantitative", "low": 10, "high": 20}]
+    describe(session, factors=one, needs={"goal": "regler", "simulation": True})
+    session.do_choose(0)
+    values = sorted(run["settings"][0] for run in session.study["runs"])
+    assert values == [10, 12.5, 15, 17.5, 20]
+    fill(session, lambda i, settings: 20 - (settings["Épaisseur"] - 16) ** 2)
+    assert session.do_best()["settings"]["Épaisseur"] == pytest.approx(16, abs=0.2)
+    # Le modèle est exact : ses arrondis de calcul ne sont pas des essais inhabituels.
+    assert not next(iter(session._analyse().diagnostics.values())).influence["Alerte_globale"].any()
     session.do_export("pdf")

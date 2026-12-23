@@ -19,6 +19,11 @@ ARTICLE = {
     "Écart de forme": ["99,4 %", "98,2 %", "89,8 %"],
 }
 
+CONTEXT = {
+    "reason": "Trop de pièces refusées depuis le changement de moule",
+    "incidents": "Arrêt de 2 heures après l'essai 8\nReprise sans dérive visible",
+}
+
 
 def french(value) -> str:
     return f"{value:g}".replace(".", ",")
@@ -156,6 +161,8 @@ class Course:
     def report(self, documents: Path | None) -> None:
         page = self.page
         page.locator('#nav [data-go="rapport"]').click()
+        for question, answer in CONTEXT.items():
+            page.locator(f'[data-ctx="{question}"]').fill(answer)
         page.locator('[data-export="pdf"]').click()
         page.locator("#done button").first.wait_for(timeout=60000)
         self.expect("Rapport Protège-tibia au complet.pdf")
@@ -169,6 +176,10 @@ class Course:
         page.locator('#nav [data-go="accueil"]').click()
         self.expect("Protège-tibia au complet", "15 essais sur 15")
         self.picture("accueil")
+        page.locator("#main [data-open]", has_text="Protège-tibia au complet").first.click()
+        page.locator('#nav [data-go="rapport"]').click()
+        for question, answer in CONTEXT.items():
+            assert page.locator(f'[data-ctx="{question}"]').input_value() == answer, f"Réponse perdue : {question}"
 
 
 def main() -> int:

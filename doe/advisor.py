@@ -12,6 +12,7 @@ from math import prod
 from typing import Literal
 
 import numpy as np
+import pandas as pd
 
 from .designs import (
     DesignResult,
@@ -30,6 +31,9 @@ from .screening import definitive_screening, fractional_factorial, plackett_burm
 from .splitplot import split_plot_design, split_plot_detectable, split_plot_repeats
 
 Goal = Literal["comprendre", "regler", "robustesse", "formule"]
+
+# En dessous, le modèle ne peut pas être calculé.
+SMALLEST_ANALYSIS = 4
 
 GOAL_QUESTIONS: dict[str, str] = {
     "comprendre": "Savoir quels réglages comptent vraiment",
@@ -527,6 +531,8 @@ def advise_plan(factors: list[FactorSpec], needs: StudyNeeds | None = None) -> P
                 ),
                 _optimal_candidate(factors, needs, interactions=False, quadratic=False, reason=reason),
             ]
+        elif k == 1 and numeric and needs.simulation:
+            candidates = [_regular_candidate(factors)]
         elif goal == "regler":
             candidates = _surface_candidates(factors, numeric, needs)
             if two_level:
@@ -537,7 +543,20 @@ def advise_plan(factors: list[FactorSpec], needs: StudyNeeds | None = None) -> P
             candidates = _several_level_candidates(factors, needs)
 
     budget = needs.maximum_runs or float("inf")
-    options = [option for c in candidates if (option := _make(c, factors, needs, budget)) is not None]
+    made = [option for c in candidates if (option := _make(c, factors, needs, budget)) is not None]
+    names = [factor.name for factor in factors]
+    options = [
+        option
+        for option in made
+        # Un calcul relancé donne le même résultat : seuls comptent les réglages différents.
+        if len(option.design.design[names].drop_duplicates() if needs.simulation else option.design.design)
+        >= SMALLEST_ANALYSIS
+    ]
+    if made and not options:
+        raise ValueError(
+            "Avec si peu de possibilités, un plan d'expérience n'apporte rien : calculez-les toutes et "
+            "comparez-les directement. Ajoutez un réglage pour construire un plan."
+        )
     if not options:
         raise ValueError(
             "Aucun plan ne convient à ces facteurs. Réduisez le nombre de facteurs ou de niveaux."
@@ -557,6 +576,32 @@ def advise_plan(factors: list[FactorSpec], needs: StudyNeeds | None = None) -> P
             "Ce plan montre d'abord les réglages qui comptent."
         )
     return PlanAdvice(best, _alternatives(best, options), notes + _advice_notes(best, needs))
+
+
+def _regular_candidate(factors: list[FactorSpec]) -> _Candidate:
+    """Un seul nombre à régler dans une simulation : cinq valeurs différentes, sans répétition."""
+
+    def build(_: int) -> DesignResult:
+        factor = factors[0]
+        steps = np.linspace(-1.0, 1.0, 5)
+        middle, half = (float(factor.high) + float(factor.low)) / 2, (float(factor.high) - float(factor.low)) / 2
+        frame = pd.DataFrame({"RunOrder": range(1, 6), "StdOrder": range(1, 6), "Block": 1})
+        return DesignResult(
+            design=frame.assign(**{factor.name: middle + half * steps}),
+            coded_design=frame.assign(**{factor.name: steps}),
+            metadata={"plan_type": "regular", "name": "Valeurs régulières", "runs": 5, "randomized": False},
+        )
+
+    return _Candidate(
+        "Valeurs régulières",
+        build,
+        "Un seul réglage varie : cinq valeurs réparties sur toute la plage suffisent à tracer sa courbe.",
+        [_MAINS, _CURVE],
+        [],
+        can_repeat=False,
+        interactions=False,
+        quadratic=True,
+    )
 
 
 def _any_numeric(factors: list[FactorSpec]) -> bool:

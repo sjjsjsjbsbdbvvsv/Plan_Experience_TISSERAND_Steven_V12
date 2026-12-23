@@ -84,3 +84,20 @@ def test_full_factorial_accepts_custom_quantitative_levels():
     design = full_factorial(factors, randomize=False)
     assert len(design.design) == 6
     assert set(design.design["Température"]) == {30, 40, 50}
+
+
+@pytest.mark.parametrize("levels", [[3], [3, 2], [3] * 7, [3] * 7 + [2]])
+def test_taguchi_l18_never_drops_a_level(levels):
+    specs = [
+        FactorSpec(f"F{i}", kind="categorical", low="a", high="abc"[n - 1], levels=list("abc"[:n]))
+        for i, n in enumerate(levels)
+    ]
+    design = taguchi_design(specs, "L18").design
+    for item in specs:
+        assert set(design[item.name]) == set(item.levels)
+
+
+def test_taguchi_l18_refuses_eight_three_level_factors():
+    specs = [FactorSpec(f"F{i}", kind="categorical", low="a", high="c", levels=list("abc")) for i in range(8)]
+    with pytest.raises(ValueError, match="deux niveaux"):
+        taguchi_design(specs, "L18")

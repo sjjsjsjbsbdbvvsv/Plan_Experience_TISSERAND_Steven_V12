@@ -243,15 +243,18 @@ def specs(study: dict[str, Any]) -> list[FactorSpec]:
 
 def advice_for(study: dict[str, Any]) -> PlanAdvice:
     needs = study["needs"]
-    return advise_plan(
-        specs(study),
-        StudyNeeds(
-            goal=needs["goal"],
-            maximum_runs=needs["maximum_runs"],
-            extremes_risky=needs["extremes_risky"],
-            simulation=needs["simulation"],
-        ),
-    )
+    try:
+        return advise_plan(
+            specs(study),
+            StudyNeeds(
+                goal=needs["goal"],
+                maximum_runs=needs["maximum_runs"],
+                extremes_risky=needs["extremes_risky"],
+                simulation=needs["simulation"],
+            ),
+        )
+    except ValueError as error:
+        raise UserError(str(error)) from error
 
 
 def _plain(value: Any) -> Any:

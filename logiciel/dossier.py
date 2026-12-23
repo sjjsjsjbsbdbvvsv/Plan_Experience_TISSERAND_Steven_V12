@@ -166,10 +166,13 @@ def _factors_chapter(study: dict[str, Any], facts: list[tuple[str, str]]) -> Cha
 
 def _plan_chapter(study: dict[str, Any]) -> Chapter:
     plan, needs, runs = study["plan"], study["needs"], _runs_word(study)
-    advice = advice_for(study)
-    chosen = next(
-        (o for o in (advice.best, *(o for _, o in advice.alternatives)) if o.title == plan["title"]), None
-    )
+    try:
+        advice = advice_for(study)
+        options = [advice.best, *(option for _, option in advice.alternatives)]
+    except UserError:
+        # La description a pu changer depuis le choix du plan. Le plan fait reste valable.
+        options = []
+    chosen = next((option for option in options if option.title == plan["title"]), None)
     count = len(study["runs"])
     facts = []
     if needs["maximum_runs"]:
@@ -276,6 +279,8 @@ def _verdict(study: dict[str, Any], analysis: Analysis, best: dict[str, Any], ch
         return f"{start}, mais une limite est dépassée lors des essais de confirmation."
     if all(item.get("confirmed") for item in checks):
         return f"{start}. Les essais de confirmation l'ont vérifié."
+    if study["needs"]["simulation"]:
+        return f"{start}. Il reste à le vérifier par des calculs en dehors du plan."
     return f"{start}. Il reste à le confirmer par des essais."
 
 

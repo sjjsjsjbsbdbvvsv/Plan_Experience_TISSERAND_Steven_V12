@@ -208,13 +208,15 @@ class _Writer:
         return [table, Spacer(1, 6)]
 
     def step(
-        self, number: int, title: str, parts: Sequence[Flowable | list[Flowable]], together: int = 3
+        self, number: int, title: str, parts: Sequence[Flowable | list[Flowable]], together: int = 3, above: str = ""
     ) -> list[Flowable]:
         """Titre d'étape, gardé sur la même page que les premiers éléments qui le suivent.
 
-        Une liste dans ``parts`` est un bloc à ne pas couper entre deux pages.
+        Une liste dans ``parts`` est un bloc à ne pas couper entre deux pages. ``above`` est un titre de
+        partie, placé au-dessus de l'étape.
         """
-        start: list[Flowable] = [self.say(f"{number}. {title}", "step")]
+        start: list[Flowable] = [self.say(above, "response")] if above else []
+        start.append(self.say(f"{number}. {title}", "step"))
         for part in parts[:together]:
             start += part if isinstance(part, list) else [part]
         rest = [KeepTogether(part) if isinstance(part, list) else part for part in parts[together:]]
@@ -564,7 +566,8 @@ def _optimum_step(
     result = next(iter(models.values()))
     setting = {name: best[name] for name in result.factors}
     responses = [name for name in models if f"Prediction_{name}" in best]
-    parts: list[Flowable] = [write.say(f"Réglage conseillé : {_setting_text(result, setting)}.", "answer")]
+    title = "Réglage calculé, à vérifier avant tout usage" if _weak(models) else "Réglage conseillé"
+    parts: list[Flowable] = [write.say(f"{title} : {_setting_text(result, setting)}.", "answer")]
     # Les facteurs catégoriels prennent une colonne comme les autres ; au-delà de cinq, on passe à la suite.
     factors = varied_factors(result)
     chunks = [factors[start : start + 5] for start in range(0, len(factors), 5)]
@@ -658,8 +661,11 @@ def _prediction_step(
                 f" ; {what} devrait tomber entre {french_number(low, 4)} et {french_number(high, 4)} (95 %)."
             )
         elif result.config.deterministic and np.isfinite(result.fit_statistics["Erreur_prevision"]):
-            error = french_number(result.fit_statistics["Erreur_prevision"])
-            text += f", avec une erreur habituelle de {error} {unit}".rstrip() + "."
+            error = result.fit_statistics["Erreur_prevision"]
+            if error <= 1e-9 * np.ptp(result.clean_original[response].to_numpy(dtype=float)):
+                text += ". Le modèle retrouve chaque calcul du plan sans erreur."
+            else:
+                text += f", avec une erreur habituelle de {french_number(error)} {unit}".rstrip() + "."
         else:
             text += ". Sa marge d'erreur ne peut pas être calculée avec ces essais."
         block: list[Flowable] = [write.say(text, "answer")]
@@ -690,7 +696,9 @@ def _prediction_step(
     hint += "Barre foncée : marge sur la moyenne. Barre claire : marge sur de nouveaux essais."
     parts.append(write.say(hint, "hint"))
     if best is not None and not confirmation:
-        parts.append(write.say("Reste à faire : trois essais de confirmation à ce réglage."))
+        simulated = all(result.config.deterministic for result in models.values())
+        what = "quelques calculs en dehors du plan" if simulated else "trois essais de confirmation à ce réglage"
+        parts.append(write.say(f"Reste à faire : {what}."))
     return parts
 
 
@@ -878,9 +886,15 @@ def build_pdf_report(
             done + 4, "Surfaces de réponse", _surface_step(write, result, conclusion, setting, unit)
         )
     if models:
-        if len(models) > 1:
-            story += [PageBreak(), write.say("Toutes les réponses ensemble", "response")]
-        story += write.step(done + 5, "Réglage optimal", _optimum_step(write, models, best, wanted, units))
+        several = len(models) > 1
+        if several:
+            story.append(PageBreak())
+        story += write.step(
+            done + 5,
+            "Réglage optimal",
+            _optimum_step(write, models, best, wanted, units),
+            above="Toutes les réponses ensemble" if several else "",
+        )
         story += write.step(
             done + 6, "Prédiction", _prediction_step(write, models, best, wanted, confirmation or {}, units), 1
         )
@@ -919,6 +933,9 @@ def build_pdf_report(
             story.append(write.say(f"Réponse transformée avant le calcul : {result.transform}.", "hint"))
     story.append(write.say("Essais réalisés", "detail"))
     story += write.table(design)
+    if isinstance(story[-1], Spacer):
+        # Un blanc final déborderait parfois sur une page vide.
+        story.pop()
 
     buffer = io.BytesIO()
     document = SimpleDocTemplate(
@@ -950,7 +967,7 @@ def _coefficient_table(result: DOEModelResult) -> pd.DataFrame:
     if source["p"].notna().any():
         low, high = (name for name in source if name.startswith("IC_"))
         level = low.split("_")[1]
-        table[f"Au moins ({level} %)"] = source[low]
-        table[f"Au plus ({level} %)"] = source[high]
+        table[f"Au moins ({level}\u00a0%)"] = source[low]
+        table[f"Au plus ({level}\u00a0%)"] = source[high]
         table["p"] = source["p"].map(_p_text)
     return table

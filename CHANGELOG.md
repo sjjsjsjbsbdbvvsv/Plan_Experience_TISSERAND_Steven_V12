@@ -7,6 +7,11 @@
 - Résultats dans l'ordre de l'analyse : ANOVA, qualité, effets, interactions, surfaces, réglage conseillé, prédiction. Chaque étape a trois onglets : Résultat, Détail et Comprendre.
 - Chaque mesure est enregistrée aussitôt dans Documents. « Annuler » revient en arrière.
 - Import Excel ou CSV avec aperçu, où chaque ligne retrouve son essai même si le fichier a été trié.
+- Rapport PDF complet : contexte, réglages, choix du plan et sa raison, déroulement des essais, analyse, conclusion et suite à donner. Huit questions facultatives recueillent ce que le logiciel ne peut pas deviner.
+- Taguchi L18 n'oublie plus un choix quand le premier réglage en a trois.
+- Une simulation à un seul réglage chiffré reçoit cinq valeurs différentes, au lieu de calculs répétés. Un plan trop petit pour être analysé n'est plus proposé.
+- Une demande sans plan possible affiche sa raison, au lieu d'une erreur générale.
+- Un modèle exact ne signale plus ses arrondis de calcul comme des essais inhabituels.
 - Étude d'exemple : mesures publiées par Hoang, Pham et Tran (Scientific Reports, 2026, licence CC BY).
 - Les tests de variance constante et d'indépendance des résidus tiennent compte de la taille du plan. Sur un plan 2³ répété sans défaut, le premier alertait à tort dans environ 32 % des cas, contre 5 % attendus.
 - Les graphiques de résidus utilisent le même résidu standardisé que les tableaux.
