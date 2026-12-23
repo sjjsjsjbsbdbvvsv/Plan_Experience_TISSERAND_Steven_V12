@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Plan d'Expérience">
+<rect width="64" height="64" rx="14" fill="#0B3A75"/>
+<g fill="none" stroke-linecap="round" stroke-linejoin="round">
+<path d="M32 52V32M14.700 42 32 32l17.300 10" stroke="#6FA8E8" stroke-width="2"/>
+<path d="M32 12 14.700 22v20L32 52l17.300-10V22z" stroke="#fff" stroke-width="3"/>
+</g>
+<g fill="#6FC3FF"><circle cx="32" cy="12" r="5"/><circle cx="14.700" cy="22" r="5"/><circle cx="49.300" cy="22" r="5"/><circle cx="14.700" cy="42" r="5"/><circle cx="49.300" cy="42" r="5"/><circle cx="32" cy="52" r="5"/></g>
+<circle cx="32" cy="32" r="8" fill="#FF7900"/>
+</svg>

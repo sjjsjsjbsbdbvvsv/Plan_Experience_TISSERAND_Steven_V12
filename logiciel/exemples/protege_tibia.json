@@ -1,0 +1,35 @@
+{
+  "name": "Protège-tibia injecté",
+  "purpose": "Réduire l'écart de forme et garder une pièce pleine",
+  "source": {
+    "text": "Hoang, Pham et Tran, Scientific Reports, 2026, licence CC BY",
+    "url": "https://doi.org/10.1038/s41598-026-58677-7"
+  },
+  "factors": [
+    {"name": "Pression de maintien", "unit": "bar", "kind": "quantitative", "low": 25, "high": 45, "levels": [], "hard": false},
+    {"name": "Température matière", "unit": "°C", "kind": "quantitative", "low": 200, "high": 240, "levels": [], "hard": false},
+    {"name": "Temps de refroidissement", "unit": "s", "kind": "quantitative", "low": 30, "high": 60, "levels": [], "hard": false}
+  ],
+  "responses": [
+    {"name": "Écart de forme", "unit": "mm", "goal": "minimize", "limit": null, "target": null, "tolerance": null},
+    {"name": "Masse", "unit": "g", "goal": "maximize", "limit": null, "target": null, "tolerance": null}
+  ],
+  "needs": {"goal": "regler", "maximum_runs": 20, "extremes_risky": true, "simulation": false, "minutes": 10},
+  "runs": [
+    [35, 200, 30, 1.03, 117.41],
+    [45, 220, 30, 0.49, 118.32],
+    [35, 220, 45, 0.62, 118.08],
+    [45, 240, 45, 0.35, 118.69],
+    [25, 220, 30, 1.65, 116.56],
+    [35, 220, 45, 0.64, 118.09],
+    [25, 200, 45, 1.32, 117.12],
+    [35, 240, 60, 0.55, 118.69],
+    [35, 220, 45, 0.63, 118.05],
+    [45, 200, 45, 0.57, 118.45],
+    [45, 220, 60, 0.53, 119.11],
+    [25, 240, 45, 1.11, 116.75],
+    [35, 240, 30, 0.64, 117.46],
+    [35, 200, 60, 0.66, 118.65],
+    [25, 220, 60, 0.86, 118.15]
+  ]
+}

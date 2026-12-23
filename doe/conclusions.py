@@ -35,6 +35,8 @@ class Conclusion:
     next_step: str
     ranking: list[str] = field(default_factory=list)
     simplified: DOEModelResult | None = None
+    # Termes démontrés, ou ``None`` si les essais ne permettent pas d'en juger.
+    demonstrated: set[Term] | None = None
 
     def sentences(self) -> list[str]:
         hidden = (
@@ -230,6 +232,7 @@ def conclude(
         _next_step(result, active, bool(unclear), _is_curved(result), stop, simplified is None, bool(outliers)),
         active,
         simplified,
+        visible,
     )
 
 

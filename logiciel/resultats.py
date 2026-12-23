@@ -1,0 +1,510 @@
+"""Résultats d'une étude, dans l'ordre de l'analyse : de l'ANOVA au réglage conseillé."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import numpy as np
+import pandas as pd
+from plotly import graph_objects as go
+
+from doe import (
+    AnalysisConfig,
+    ResponseGoal,
+    analyze_interactions,
+    assess_confirmation,
+    compute_diagnostics,
+    conclude,
+    fit_doe_model,
+    optimize_responses,
+)
+from doe.designs import code_physical
+from doe.interactions import CLEAR
+from doe.modeling import _term_p_values
+from doe.plots import (
+    main_effects_plot,
+    observed_vs_predicted,
+    pareto_standardized_effects,
+    residuals_four_in_one,
+    response_surface,
+)
+
+from .etude import UserError, french, number, plain, runs_table, specs
+
+ALPHA = 0.05
+GOOD, NARROW, BAD, FREE = "Conforme", "De justesse", "Hors limite", "Sans limite"
+
+
+class Analysis:
+    """Modèles d'une étude entièrement mesurée."""
+
+    def __init__(self, study: dict[str, Any]) -> None:
+        table = runs_table(study)
+        empty = [
+            index + 1 for index, run in enumerate(study["runs"]) if any(v is None for v in run["values"])
+        ]
+        if not study["runs"]:
+            raise UserError("Choisissez d'abord un plan, puis saisissez les mesures.")
+        if empty:
+            listed = ", ".join(map(str, empty[:8])) + ("…" if len(empty) > 8 else "")
+            raise UserError(
+                f"Essai {listed} : il manque la mesure."
+                if len(empty) == 1
+                else f"Essais {listed} : il manque des mesures."
+            )
+        self.study = study
+        self.table = table
+        self.factors = [factor["name"] for factor in study["factors"]]
+        self.models: dict[str, Any] = {}
+        self.diagnostics: dict[str, Any] = {}
+        self.conclusions: dict[str, Any] = {}
+        self.can_simplify: dict[str, bool] = {}
+        self._best: dict[str, Any] | None = None
+        factor_specs = specs(study)
+        coded = code_physical(table, factor_specs)
+        metadata = study["plan"]["metadata"]
+        model = metadata.get("model") or {}
+        for response in study["responses"]:
+            name = response["name"]
+            if table[name].nunique() < 2:
+                raise UserError(f"« {name} » : toutes les mesures sont identiques, il n'y a rien à analyser.")
+            result = fit_doe_model(
+                coded,
+                response=name,
+                factors=self.factors,
+                categorical_factors=[item.name for item in factor_specs if item.kind == "categorical"],
+                config=AnalysisConfig(
+                    include_interactions=bool(model.get("include_interactions", True)),
+                    include_quadratic=bool(model.get("include_quadratic", False)),
+                    alpha=ALPHA,
+                    deterministic=bool(study["needs"]["simulation"]),
+                    hard_factors=[f["name"] for f in study["factors"] if f["hard"]]
+                    if metadata.get("split_plot")
+                    else [],
+                    whole_plot_column="WholePlot" if metadata.get("split_plot") else None,
+                    block_column="Block" if table["Block"].nunique() > 1 else None,
+                ),
+                model_units="coded",
+                factor_metadata={
+                    item.name: {
+                        "low": item.low, "high": item.high, "unit": item.unit, "levels": item.levels,
+                    }
+                    for item in factor_specs
+                },  # fmt: skip
+            )
+            diagnostic = compute_diagnostics(result, alpha=ALPHA)
+            conclusion = conclude(result, diagnostic, unit=response["unit"])
+            self.can_simplify[name] = conclusion.simplified is not None
+            if conclusion.simplified is not None and study["simplified"].get(name):
+                result = conclusion.simplified
+                diagnostic = compute_diagnostics(result, alpha=ALPHA)
+                conclusion = conclude(result, diagnostic, unit=response["unit"])
+            self.models[name] = result
+            self.diagnostics[name] = diagnostic
+            self.conclusions[name] = conclusion
+
+    # Les écrans, dans l'ordre de l'analyse ---------------------------------------------
+
+    def report(self, response: str) -> dict[str, Any]:
+        """Tout ce que montrent les étapes 1 à 4 pour une mesure."""
+        if response not in self.models:
+            raise UserError("Cette mesure n'existe pas dans l'étude.")
+        result = self.models[response]
+        conclusion = self.conclusions[response]
+        return plain(
+            {
+                "response": response,
+                "summary": {
+                    "confidence": conclusion.confidence,
+                    "reasons": conclusion.confidence_reasons,
+                    "findings": conclusion.findings,
+                    "not_seen": conclusion.not_seen,
+                    "interactions": conclusion.interactions,
+                    "next_step": conclusion.next_step,
+                    "ranking": conclusion.ranking,
+                },
+                "simplified": bool(self.study["simplified"].get(response)) and self.can_simplify[response],
+                "can_simplify": self.can_simplify[response],
+                "anova": self._anova(response),
+                "effects": {
+                    "pareto": _figure(pareto_standardized_effects(result, ALPHA), self._labels()),
+                    "main": _figure(
+                        main_effects_plot(self.table, self.factors, response, model_result=result)
+                    ),
+                    "coefficients": self._coefficients(response),
+                },
+                "interactions": self._interactions(response),
+                "check": self._check(response),
+            }
+        )
+
+    def _labels(self) -> dict[str, str]:
+        labels = {}
+        for first in self.factors:
+            labels[f"{first}²"] = f"{first} (courbure)"
+            for second in self.factors:
+                labels[f"{first}:{second}"] = f"{first} × {second}"
+        return labels
+
+    def _anova(self, response: str) -> dict[str, Any]:
+        result = self.models[response]
+        labels = self._labels()
+        visible = self.conclusions[response].demonstrated
+        p_values = _term_p_values(result)
+        keys = {self._term_source(term): term for term in result.terms}
+        table = result.anova
+        total = float(table["Somme_carres"].sum()) if "Somme_carres" in table else np.nan
+        rows = []
+        for _, row in table.iterrows():
+            source = str(row["Source"])
+            term = keys.get(source)
+            p = float(row["p"]) if pd.notna(row["p"]) else None
+            verdict = ""
+            if term is not None and visible is not None:
+                if term in visible:
+                    verdict = "Effet prouvé"
+                elif p_values.get(term, 1.0) <= ALPHA:
+                    verdict = "Piste à confirmer"
+                else:
+                    verdict = "Rien de prouvé"
+            elif "ourbure" in source and term is None and p is not None:
+                verdict = "Réponse courbe" if p <= ALPHA else "Pas de courbure visible"
+            rows.append(
+                {
+                    "source": labels.get(source, source),
+                    "ss": float(row["Somme_carres"]),
+                    "df": float(row["DDL"]),
+                    "ms": float(row["Carre_moyen"]) if pd.notna(row["Carre_moyen"]) else None,
+                    "f": float(row["F"]) if pd.notna(row["F"]) else None,
+                    "p": p,
+                    "share": float(row["Somme_carres"]) / total if total > 0 else None,
+                    "verdict": verdict,
+                }
+            )
+        fit = result.fit_statistics
+        lack = result.lack_of_fit
+        return {
+            "rows": rows,
+            "lenth": result.lenth is not None,
+            "split_plot": result.split_plot is not None,
+            "deterministic": bool(result.config.deterministic),
+            "r2": fit.get("R2"),
+            "r2_adjusted": fit.get("R2_ajuste"),
+            "r2_predicted": fit.get("R2_predit"),
+            "s": fit.get("RMSE"),
+            "n": fit.get("N"),
+            "lack_of_fit": lack[["Source", "Somme_carres", "DDL", "F", "p"]].to_dict("records"),
+            "warnings": result.warnings,
+            "dropped": result.dropped_terms,
+        }
+
+    @staticmethod
+    def _term_source(term: tuple[str, ...]) -> str:
+        if len(term) == 2 and term[0] == term[1]:
+            return f"{term[0]}²"
+        return ":".join(term)
+
+    def _coefficients(self, response: str) -> list[dict[str, Any]]:
+        labels = self._labels()
+        table = self.models[response].coefficients
+        return [
+            {
+                "term": "Constante" if row["Terme"] == "Intercept" else labels.get(row["Terme"], row["Terme"]),
+                "value": row["Coefficient"],
+                "error": row["Erreur_type"],
+                "t": row["t"],
+                "p": row["p"],
+            }
+            for _, row in table.iterrows()
+        ]
+
+    def _interactions(self, response: str) -> list[dict[str, Any]]:
+        if len(self.factors) < 2:
+            return []
+        demonstrated = self.conclusions[response].demonstrated or set()
+        units = {factor["name"]: factor["unit"] for factor in self.study["factors"]}
+        pairs = []
+        for answer in analyze_interactions(self.models[response]):
+            status, message = answer.status, answer.message
+            if status == CLEAR and (answer.first, answer.second) not in demonstrated:
+                status = "Piste à confirmer"
+                message = (
+                    f"{answer.first} et {answer.second} semblent interagir, mais un tel écart peut venir "
+                    "du hasard quand on teste plusieurs paires. Des essais de plus le diraient."
+                )
+            lines = []
+            if answer.lines is not None:
+                for level, part in answer.lines.groupby(answer.second, sort=False):
+                    lines.append(
+                        {"level": level, "x": part[answer.first].tolist(), "y": part["Prevision"].tolist()}
+                    )
+            pairs.append(
+                {
+                    "first": answer.first,
+                    "second": answer.second,
+                    "first_unit": units[answer.first],
+                    "second_unit": units[answer.second],
+                    "status": status,
+                    "p": answer.p,
+                    "message": message,
+                    "lines": lines,
+                }
+            )
+        order = [CLEAR, "Piste à confirmer"]
+        return sorted(pairs, key=lambda pair: order.index(pair["status"]) if pair["status"] in order else 2)
+
+    def _check(self, response: str) -> dict[str, Any]:
+        result, diagnostic = self.models[response], self.diagnostics[response]
+        fitted = np.asarray(result.model.fittedvalues, dtype=float)
+        observed = np.asarray(result.model.model.endog, dtype=float)
+        available = diagnostic.available
+        return {
+            "observed": _figure(observed_vs_predicted(result)),
+            "residuals": _figure(residuals_four_in_one(result, diagnostic), keep_titles=True)
+            if available
+            else None,
+            "tests": diagnostic.tests.to_dict("records"),
+            "messages": diagnostic.messages,
+            "runs": [
+                {"run": index + 1, "observed": seen, "predicted": guess, "gap": seen - guess}
+                for index, (seen, guess) in enumerate(zip(observed, fitted))
+            ],
+        }
+
+    # Prédiction et réglage ---------------------------------------------------------------
+
+    def _clean_settings(self, settings: dict[str, Any]) -> dict[str, Any]:
+        cleaned = {}
+        for factor in self.study["factors"]:
+            name = factor["name"]
+            if name not in settings:
+                raise UserError(f"« {name} » : choisissez un réglage.")
+            if factor["kind"] == "categorical":
+                if settings[name] not in factor["levels"]:
+                    raise UserError(f"« {name} » : ce choix n'existe pas.")
+                cleaned[name] = settings[name]
+                continue
+            value = number(settings[name], name)
+            if not factor["low"] - 1e-9 <= value <= factor["high"] + 1e-9:
+                raise UserError(
+                    f"« {name} » : restez entre {french(factor['low'])} et {french(factor['high'])}. "
+                    "Le modèle ne sait rien en dehors des plages essayées."
+                )
+            cleaned[name] = value
+        return cleaned
+
+    def predict(self, settings: dict[str, Any], future_n: int = 1) -> list[dict[str, Any]]:
+        frame = pd.DataFrame([self._clean_settings(settings)])
+        answers = []
+        for response in self.study["responses"]:
+            row = self.models[response["name"]].predict_physical(frame, ALPHA, future_n).iloc[0]
+            low, high = float(row["obs_ci_lower"]), float(row["obs_ci_upper"])
+            answers.append(
+                plain(
+                    {
+                        "response": response["name"],
+                        "unit": response["unit"],
+                        "mean": float(row["mean"]),
+                        "low": low,
+                        "high": high,
+                        "mean_low": float(row["mean_ci_lower"]),
+                        "mean_high": float(row["mean_ci_upper"]),
+                        "status": _status(response, float(row["mean"]), low, high),
+                    }
+                )
+            )
+        return answers
+
+    def goals(self, strict: bool = True) -> list[ResponseGoal]:
+        """Traduit les souhaits en objectifs de calcul. Sans ``strict``, les limites s'élargissent."""
+        goals = []
+        for response in self.study["responses"]:
+            name = response["name"]
+            values = self.table[name].to_numpy(dtype=float)
+            low, high = float(values.min()), float(values.max())
+            spread = high - low
+            if response["goal"] == "target":
+                margin = response["tolerance"] if strict else max(response["tolerance"], 2 * spread)
+                target = response["target"]
+                goals.append(ResponseGoal(name, "target", target - margin, target, target + margin))
+                continue
+            limit = response["limit"]
+            if response["goal"] == "minimize":
+                upper = limit if limit is not None and strict else max(high, limit or high) + spread
+                # Une cible au-delà du mesuré : le calcul cherche toujours mieux que « déjà bon ».
+                goals.append(ResponseGoal(name, "minimize", low, min(low, upper) - spread, upper))
+            else:
+                lower = limit if limit is not None and strict else min(low, limit or low) - spread
+                goals.append(ResponseGoal(name, "maximize", lower, max(high, lower) + spread, high))
+        return goals
+
+    def best(self) -> dict[str, Any]:
+        """Réglage conseillé, avec ce qu'il faut savoir avant de s'en servir."""
+        if self._best is not None:
+            return self._best
+        reachable = True
+        found = optimize_responses(self.models, self.goals(), samples=12000, top_n=1).iloc[0]
+        if float(found["Desirabilite_globale"]) <= 0:
+            reachable = False
+            found = optimize_responses(self.models, self.goals(strict=False), samples=12000, top_n=1).iloc[0]
+        settings, edges = {}, []
+        for factor in self.study["factors"]:
+            value = found[factor["name"]]
+            if factor["kind"] == "categorical":
+                settings[factor["name"]] = str(value)
+                continue
+            low, high = factor["low"], factor["high"]
+            value = min(max(_round_setting(float(value), high - low), low), high)
+            settings[factor["name"]] = value
+            if min(value - low, high - value) < 0.01 * (high - low):
+                edges.append(factor["name"])
+        predictions = self.predict(settings)
+        reachable = reachable and all(item["status"] != BAD for item in predictions)
+        self._best = {
+            "settings": settings,
+            "edges": edges,
+            "reachable": reachable,
+            "predictions": predictions,
+            "trusted": all(self._trusted(name) for name in self.models),
+        }
+        return self._best
+
+    def _trusted(self, response: str) -> bool:
+        predicted = self.models[response].fit_statistics.get("R2_predit", np.nan)
+        return bool(np.isfinite(predicted) and predicted >= 0.5)
+
+    def surface(
+        self, response: str, first: str, second: str, settings: dict[str, Any], kind: str
+    ) -> dict[str, Any]:
+        """Carte des niveaux ou surface 3D d'une mesure, les autres réglages restant fixes."""
+        if response not in self.models:
+            raise UserError("Cette mesure n'existe pas dans l'étude.")
+        cleaned = self._clean_settings(settings)
+        try:
+            relief, contour, _ = response_surface(
+                self.models[response], first, second, hold_values=cleaned
+            )
+        except ValueError as error:
+            raise UserError(str(error)) from None
+        figure = relief if kind == "surface" else contour
+        point = pd.DataFrame([cleaned])
+        height = float(self.models[response].predict_physical(point)["mean"].iloc[0])
+        marker = {"color": "#ff7900", "size": 7 if kind == "surface" else 16}
+        marker["line"] = {"color": "white", "width": 2}
+        common = {"mode": "markers", "marker": marker, "name": "Réglage choisi", "hoverinfo": "name"}
+        if kind == "surface":
+            figure.add_trace(go.Scatter3d(x=[cleaned[first]], y=[cleaned[second]], z=[height], **common))
+        else:
+            figure.add_trace(go.Scatter(x=[cleaned[first]], y=[cleaned[second]], **common))
+        return _figure(figure)
+
+    def zone(self, first: str, second: str, settings: dict[str, Any], size: int = 41) -> dict[str, Any]:
+        """Où toutes les limites sont tenues : 0 hors limite, 1 de justesse, 2 conforme."""
+        kinds = {factor["name"]: factor for factor in self.study["factors"]}
+        if first == second or any(
+            name not in kinds or kinds[name]["kind"] == "categorical" for name in (first, second)
+        ):
+            raise UserError("Choisissez deux réglages chiffrés différents.")
+        cleaned = self._clean_settings(settings)
+        x = np.linspace(kinds[first]["low"], kinds[first]["high"], size)
+        y = np.linspace(kinds[second]["low"], kinds[second]["high"], size)
+        grid_x, grid_y = np.meshgrid(x, y)
+        frame = pd.DataFrame({name: [cleaned[name]] * grid_x.size for name in self.factors})
+        frame[first], frame[second] = grid_x.ravel(), grid_y.ravel()
+        state = np.full(grid_x.size, 2)
+        for response in self.study["responses"]:
+            if not has_limit(response):
+                continue
+            row = self.models[response["name"]].predict_physical(frame, ALPHA)
+            low, high = _limits(response)
+            mean = row["mean"].to_numpy()
+            lower = row["obs_ci_lower"].fillna(row["mean"]).to_numpy()
+            upper = row["obs_ci_upper"].fillna(row["mean"]).to_numpy()
+            inside = (mean >= low) & (mean <= high)
+            safe = (lower >= low) & (upper <= high)
+            state = np.minimum(state, np.where(~inside, 0, np.where(safe, 2, 1)))
+        return plain(
+            {
+                "x": x.tolist(),
+                "y": y.tolist(),
+                "state": state.reshape(grid_x.shape).tolist(),
+                "share": float((state > 0).mean()),
+            }
+        )
+
+    def confirm(self, settings: dict[str, Any], values: dict[str, list[Any]]) -> list[dict[str, Any]]:
+        """Compare des essais de confirmation à la prévision pour leur moyenne."""
+        answers = []
+        for response in self.study["responses"]:
+            name = response["name"]
+            measured = [number(value, name, False) for value in values.get(name, [])]
+            measured = [value for value in measured if value is not None]
+            size = max(1, len(measured))
+            expected = next(item for item in self.predict(settings, size) if item["response"] == name)
+            answer = {"response": name, "unit": response["unit"], "count": len(measured), **expected}
+            if measured:
+                check = assess_confirmation(
+                    measured,
+                    predicted_mean=expected["mean"],
+                    prediction_low=expected["low"],
+                    prediction_high=expected["high"],
+                )
+                low, high = _limits(response)
+                answer |= {
+                    "observed": check.observed_mean,
+                    "confirmed": check.inside_prediction_interval,
+                    "within_limit": bool(low <= check.observed_mean <= high),
+                    "message": check.message,
+                }
+            answers.append(plain(answer))
+        return answers
+
+
+def has_limit(response: dict[str, Any]) -> bool:
+    return response["goal"] == "target" or response["limit"] is not None
+
+
+def _limits(response: dict[str, Any]) -> tuple[float, float]:
+    if response["goal"] == "target":
+        return response["target"] - response["tolerance"], response["target"] + response["tolerance"]
+    if response["limit"] is None:
+        return -np.inf, np.inf
+    return (-np.inf, response["limit"]) if response["goal"] == "minimize" else (response["limit"], np.inf)
+
+
+def _status(response: dict[str, Any], mean: float, low: float, high: float) -> str:
+    if not has_limit(response):
+        return FREE
+    bottom, top = _limits(response)
+    if not bottom <= mean <= top:
+        return BAD
+    if np.isfinite(low) and np.isfinite(high):
+        return GOOD if low >= bottom and high <= top else NARROW
+    return NARROW
+
+
+def _round_setting(value: float, spread: float) -> float:
+    """Arrondit au centième de la plage : on ne règle pas une machine à 43,2871 bar."""
+    step = 10.0 ** np.floor(np.log10(spread / 50))
+    return float(np.round(np.round(value / step) * step, 10))
+
+
+def _figure(
+    figure: go.Figure, labels: dict[str, str] | None = None, *, keep_titles: bool = False
+) -> dict[str, Any]:
+    """Figure du moteur, sans son titre : l'écran a déjà le sien."""
+    data = json.loads(figure.to_json())
+    layout = data["layout"]
+    layout.pop("title", None)
+    layout.pop("template", None)
+    layout["font"] = {**layout.get("font", {}), "family": "Barlow, Segoe UI, sans-serif", "size": 14}
+    layout["paper_bgcolor"] = "rgba(0,0,0,0)"
+    margin = layout.setdefault("margin", {})
+    margin["t"] = 64 if keep_titles else 34
+    layout["separators"] = ", "
+    if labels:
+        for trace in data["data"]:
+            if isinstance(trace.get("y"), list):
+                trace["y"] = [labels.get(item, item) for item in trace["y"]]
+    return data

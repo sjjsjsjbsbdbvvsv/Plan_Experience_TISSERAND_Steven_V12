@@ -1,0 +1,448 @@
+/* Écrans du logiciel. Tous les calculs viennent du moteur, par api(). */
+"use strict";
+const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const main = $("#main"), token = location.hash.slice(1);
+history.replaceState(null, "", location.pathname);
+const esc = v => String(v ?? "").replace(/[&<>"']/g, c => "&#" + c.charCodeAt(0) + ";");
+const f = (v, d = 4) => {
+  if (v == null) return "";
+  if (typeof v === "string") return v;
+  let t = Math.abs(v) >= 1e6 || (v && Math.abs(v) < 1e-4) ? v.toExponential(2) : String(+v.toPrecision(d));
+  if (Math.abs(v) >= 1000 && Math.abs(v) < 1e6) t = String(Math.round(v * 10) / 10);
+  return t.replace("-", "−").replace(".", ",");
+};
+const exact = v => v == null ? "" : typeof v === "string" ? v : String(+v.toPrecision(10)).replace(".", ",");
+const num = t => { t = String(t ?? "").replace(/[\s\u00a0\u202f]/g, "").replace(",", ".").replace("−", "-"); return t === "" || !isFinite(t) ? null : +t; };
+const pv = p => p == null ? "" : p < .001 ? "< 0,001" : p.toFixed(3).replace(".", ",");
+const pct = v => v == null ? "non calculable" : v <= 0 ? "aucune" : f(100 * v, 3) + " %";
+const unit = u => u ? " " + esc(u) : "";
+const nice = html => html.replace(/>[^<]+/g, t => t.replace(/« /g, "«\u00a0").replace(/ ([»:;?!%])/g, "\u00a0$1"));
+
+let state = { study: null }, view = "accueil", step = 0, tab = "resultat", resp = 0, cur = 0, home = null, advice = null, chosen = 0;
+let report = null, best = null, settings = null, axes = null, chart = "zone", checks = null, warned = null, busy = 0;
+const VIEWS = [["decrire", "Décrire"], ["plan", "Plan"], ["essais", "Essais"], ["resultats", "Résultats"], ["rapport", "Rapport"]];
+const STEPS = [["anova", "ANOVA"], ["effets", "Effets"], ["interactions", "Interactions"], ["controle", "Contrôle"], ["prediction", "Prédiction"], ["reglage", "Réglage conseillé"]];
+
+async function api(name, data = {}) {
+  let answer;
+  try {
+    answer = await (await fetch("api/" + name, { method: "POST", headers: { "X-Jeton": token }, body: JSON.stringify(data) })).json();
+  } catch { answer = { error: "Le logiciel ne répond plus. Fermez-le puis rouvrez-le : vos mesures sont enregistrées." }; }
+  if (answer.error) { const e = new Error(answer.error); e.shown = true; throw e; }
+  return answer;
+}
+let toastTimer;
+function toast(text) { const t = $("#toast"); t.textContent = text; t.classList.add("on"); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove("on"), 5000); }
+function ask(text, yes) {
+  const d = $("#ask");
+  d.innerHTML = nice(`<form method="dialog"><h2>Confirmer</h2><p>${esc(text)}</p><div class="row"><button value="oui" class="go">${esc(yes)}</button><button value="">Ne rien changer</button></div></form>`);
+  d.returnValue = "";
+  d.showModal();
+  return new Promise(done => d.addEventListener("close", () => done(d.returnValue === "oui"), { once: true }));
+}
+/* Envoie une action ; demande l'accord quand elle efface des mesures. */
+async function change(name, data, yes = "Continuer") {
+  let answer = await api(name, data);
+  if (answer.confirm) {
+    if (!await ask(answer.confirm, yes)) return false;
+    answer = await api(name, { ...data, confirmed: true });
+  }
+  if (answer.warning) return answer;
+  adopt(answer);
+  return true;
+}
+function adopt(next) { state = next; report = best = settings = checks = null; }
+const guard = action => async (...args) => { try { await action(...args); } catch (e) { if (!e.shown) console.error(e); toast(e.shown ? e.message : "Cette action n'a pas abouti. Réessayez."); } };
+
+/* Cadre ------------------------------------------------------------------ */
+function frame() {
+  const S = state.study, ok = { decrire: S && !state.missing.length, plan: S?.runs.length, essais: state.complete, resultats: false, rapport: false };
+  $("#nav").innerHTML = `<div class="brand"><img src="logo.svg" alt=""><span>Plan<br>d'Expérience</span></div>
+<button data-go="accueil" ${view === "accueil" ? 'aria-current="page"' : ""} title="Accueil"><i aria-hidden="true">⌂</i><span>Accueil</span></button>` +
+    VIEWS.map(([id, name], i) => `<button data-go="${id}" title="${name}" ${S ? "" : "disabled"} class="${ok[id] ? "done" : ""}" ${view === id ? 'aria-current="page"' : ""}><i aria-hidden="true">${ok[id] && view !== id ? "✓" : i + 1}</i><span>${name}</span></button>`).join("") +
+    `<footer>Version ${esc(state.version || home?.version)}<br>Vos données restent sur ce PC.</footer>`;
+  const bar = $("#bar");
+  bar.hidden = view === "accueil";
+  bar.innerHTML = S ? `<b>${esc(S.name || "Nouvelle étude")}</b><span class="s">Enregistré</span><button id="undo" ${state.undo ? "" : "disabled"}>Annuler</button>` : "";
+}
+const HTML = {}, AFTER = {};
+async function render(top) {
+  const mine = ++busy, scroll = main.scrollTop;
+  frame();
+  $$(".plot").forEach(e => Plotly.purge(e));
+  let html;
+  try {
+    const waiting = setTimeout(() => { if (mine === busy) main.innerHTML = '<div class="pg"><div class="row"><span class="wait"></span>Calcul en cours…</div></div>'; }, 250);
+    try { html = await HTML[view](); } finally { clearTimeout(waiting); }
+  } catch (e) {
+    if (!e.shown) console.error(e);
+    html = `<div class="pg"><div class="empty"><h1>${view === "resultats" || view === "rapport" ? "Les résultats ne sont pas encore prêts" : "Cet écran n'a pas pu s'afficher"}</h1><p class="lead">${esc(e.shown ? e.message : "Réessayez, ou rouvrez l'étude depuis l'accueil.")}</p>${state.study ? `<button class="go" data-go="${state.study.runs.length ? "essais" : state.missing.length ? "decrire" : "plan"}">${state.study.runs.length ? "Aller aux essais" : state.missing.length ? "Compléter la description" : "Choisir un plan"}</button>` : ""}</div></div>`;
+  }
+  if (mine !== busy) return;
+  main.innerHTML = nice(html);
+  main.scrollTop = top ? 0 : scroll;
+  await AFTER[view]?.();
+  main.dataset.ready = mine;
+}
+async function go(target) { if (!await leave()) return; if (target !== "accueil" && !state.study) return; view = target; if (target === "resultats") { step = 0; tab = "resultat"; } if (target === "essais") firstEmpty(); await render(true); main.focus({ preventScroll: true }); }
+async function leave() { if (view !== "decrire" || !state.study) return true; return saveDescription(); }
+
+/* Accueil ---------------------------------------------------------------- */
+const CUBE = (() => {
+  const P = ([x, y, z]) => [190 + (x - y) * 82, 168 + (x + y) * 44 - z * 92], S = [-1, 1], v = [];
+  for (const x of S) for (const y of S) for (const z of S) v.push([x, y, z]);
+  const edges = v.flatMap((a, i) => v.slice(i + 1).filter(b => a.filter((c, k) => c !== b[k]).length === 1).map(b => [a, b]));
+  const mids = edges.map(([a, b]) => a.map((c, k) => (c + b[k]) / 2)), hidden = p => p[0] === -1 && p[1] === -1 && p[2] === -1;
+  return `<svg viewBox="0 0 380 330" aria-hidden="true">${edges.map(([a, b]) => { const [p, q] = [P(a), P(b)]; return `<path d="M${p}L${q}" stroke="#8fb8e6" stroke-width="2" ${hidden(a) || hidden(b) ? 'stroke-dasharray="4 6" opacity=".6"' : ""}/>`; }).join("")}${mids.map(m => { const p = P(m); return `<circle cx="${p[0]}" cy="${p[1]}" r="9" fill="#6fc3ff"/>`; }).join("")}<circle cx="190" cy="168" r="15" fill="#ff7900"/></svg>`;
+})();
+HTML.accueil = async () => {
+  home = await api("home");
+  const list = home.studies;
+  return `<section class="hero"><div><h1>Trouvez le bon réglage en peu d'essais</h1><p>Décrivez ce que vous réglez et ce que vous mesurez. Le logiciel choisit le plan, puis vous guide de l'ANOVA jusqu'au réglage conseillé.</p>
+<div class="row"><button class="go" data-new="blank">Nouvelle étude</button><button data-new="example">Voir une étude terminée</button></div></div>${CUBE}</section>
+<div class="pg"><div class="stack"><h2>Mes études</h2>${list.length ? `<div class="list">${list.map(s => `<button data-open="${esc(s.file)}"><span><b>${esc(s.name)}</b><span class="s">${esc(s.purpose)}</span></span><span>${s.total ? `${s.done} essai${s.done > 1 ? "s" : ""} sur ${s.total}<span class="prog"><u data-w="${s.done / s.total}"></u></span>` : "Plan à choisir"}</span><span class="s">${esc(s.date)}</span></button>`).join("")}</div>` : `<p class="lead">Aucune étude pour l'instant. « Voir une étude terminée » ouvre de vraies mesures d'injection plastique, publiées par des chercheurs.</p>`}</div>
+<p class="s">Vos études sont dans ${esc(home.folder)}. <button class="link" data-show="folder">Ouvrir le dossier</button></p></div>`;
+};
+AFTER.accueil = () => $$("[data-w]").forEach(e => e.style.width = 100 * e.dataset.w + "%");
+
+/* Décrire ---------------------------------------------------------------- */
+let draft = null;
+const field = (label, path, value, more = "") => `<label>${label}<input data-f="${path}" value="${esc(exact(value))}" autocomplete="off" ${more}></label>`;
+const NUM = 'inputmode="decimal"';
+HTML.decrire = async () => {
+  const S = draft = draft || structuredClone(state.study);
+  return `<div class="pg"><div><h1>Décrire l'étude</h1><p class="lead">Dites ce que vous voulez améliorer, ce que vous mesurez et ce que vous pouvez régler.</p></div>
+${S.source ? `<p class="s">Mesures publiées : ${esc(S.source.text)}. ${esc(S.source.url)}</p>` : ""}
+<fieldset><legend>Que voulez-vous améliorer ?</legend><div class="two">${field("Nom de l'étude", "name", S.name)}${field("But, en une phrase (facultatif)", "purpose", S.purpose)}</div></fieldset>
+<fieldset><legend>Que mesurez-vous ?</legend>${S.responses.map((r, i) => `<div class="item rep">${field("Mesure", `responses.${i}.name`, r.name)}${field("Unité", `responses.${i}.unit`, r.unit)}
+<label>Vous voulez<select data-f="responses.${i}.goal">${[["minimize", "La plus petite valeur"], ["maximize", "La plus grande valeur"], ["target", "Une valeur précise"]].map(([v, t]) => `<option value="${v}" ${r.goal === v ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+${r.goal === "target" ? field("Valeur visée", `responses.${i}.target`, r.target, NUM) + field("Tolérance ±", `responses.${i}.tolerance`, r.tolerance, NUM) : `<div class="wide">${field(r.goal === "minimize" ? "Au plus (facultatif)" : "Au moins (facultatif)", `responses.${i}.limit`, r.limit, NUM)}</div>`}
+<button data-del="responses.${i}" ${S.responses.length < 2 ? "disabled" : ""} aria-label="Retirer la mesure ${i + 1}">Retirer</button></div>`).join("")}<div><button data-add="responses" ${S.responses.length > 5 ? "disabled" : ""}>Ajouter une mesure</button></div></fieldset>
+<fieldset><legend>Que pouvez-vous régler ?</legend>${S.factors.map((q, i) => `<div class="item">${field("Réglage", `factors.${i}.name`, q.name)}<label>Type<select data-f="factors.${i}.kind"><option value="quantitative">Un nombre</option><option value="categorical" ${q.kind === "categorical" ? "selected" : ""}>Un choix</option></select></label>
+${q.kind === "categorical" ? `<div class="wide">${field("Choix possibles, séparés par des virgules", `factors.${i}.levels`, Array.isArray(q.levels) ? q.levels.join(", ") : q.levels)}</div><span></span>` : field("Minimum", `factors.${i}.low`, q.low, NUM) + field("Maximum", `factors.${i}.high`, q.high, NUM) + field("Unité", `factors.${i}.unit`, q.unit)}
+<button data-del="factors.${i}" ${S.factors.length < 2 ? "disabled" : ""} aria-label="Retirer le réglage ${i + 1}">Retirer</button><label class="check foot"><input type="checkbox" data-f="factors.${i}.hard" ${q.hard ? "checked" : ""}>Long ou difficile à changer</label></div>`).join("")}<div><button data-add="factors" ${S.factors.length > 11 ? "disabled" : ""}>Ajouter un réglage</button></div></fieldset>
+<p class="err" id="problem" role="alert" hidden></p><div class="row end"><span></span><button class="go" id="toplan">Choisir le plan</button></div></div>`;
+};
+function setPath(path, value) { const k = path.split("."), last = k.pop(); k.reduce((o, x) => o[x], draft)[last] = value; }
+async function saveDescription() {
+  if (!draft) return true;
+  const sent = draft;
+  if (JSON.stringify(sent) === JSON.stringify(state.study)) { draft = null; return true; }
+  try {
+    const { name, purpose, factors, responses } = sent;
+    if (await change("describe", { description: { name, purpose, factors, responses } }, "Effacer les mesures")) { draft = null; advice = null; return true; }
+    draft = null; await render(); return false;
+  } catch (e) { problem(e.message); return false; }
+}
+function problem(text, path) {
+  const p = $("#problem"); if (!p) return toast(text);
+  p.textContent = text; p.hidden = false;
+  const input = path && $(`[data-f="${path}"]`);
+  if (input) { input.classList.add("bad"); input.setAttribute("aria-invalid", "true"); input.focus(); }
+}
+
+/* Plan ------------------------------------------------------------------- */
+const duration = m => { if (m == null) return ""; const h = Math.floor(m / 60), r = Math.round(m % 60); return h ? `${h} h${r ? " " + r : ""}` : r + " min"; };
+HTML.plan = async () => {
+  const S = state.study, N = S.needs;
+  advice = advice || await api("advice");
+  chosen = Math.min(chosen, advice.options.length - 1);
+  const o = advice.options[chosen];
+  const goals = [["regler", "Trouver le meilleur réglage"], ["comprendre", "Savoir quels réglages comptent"], ["robustesse", "Rester stable malgré les perturbations"]];
+  return `<div class="pg"><div><h1>Quel plan vous faut-il ?</h1><p class="lead">Répondez à ces questions : le logiciel choisit le plan et dit pourquoi.</p></div>
+<div class="two"><div class="stack"><label>Que cherchez-vous ?<select data-need="goal">${goals.map(([v, t]) => `<option value="${v}" ${N.goal === v ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+<div class="two" style="gap:16px"><label>Combien d'essais au maximum ?<input data-need="maximum_runs" ${NUM} value="${exact(N.maximum_runs)}" placeholder="Peu importe"></label><label>Minutes par essai (facultatif)<input data-need="minutes" ${NUM} value="${exact(N.minutes)}"></label></div></div>
+<div class="stack"><label class="check"><input type="checkbox" data-need="extremes_risky" ${N.extremes_risky ? "checked" : ""}>Pousser tous les réglages à fond en même temps est risqué</label>
+<label class="check"><input type="checkbox" data-need="simulation" ${N.simulation ? "checked" : ""}>Les résultats viennent d'un calcul (Moldflow, Creo…)</label></div></div>
+<div class="two"><div class="opts" role="radiogroup" aria-label="Plans proposés">${advice.options.map((x, i) => `<button class="opt" role="radio" aria-checked="${i === chosen}" data-opt="${i}"><strong>${x.runs}<small>essais</small></strong><span><b>${esc(x.title)}</b>${i ? "" : '<span class="tag">Conseillé</span>'}<br>${i ? `<span class="s">${esc(x.label)}.</span> ` : ""}${esc(x.reason)}${x.minutes ? ` <span class="s">Environ ${duration(x.minutes)}.</span>` : ""}</span></button>`).join("")}</div>
+<div class="stack">${cube(o.points)}<h3>Ce que ce plan montrera</h3><ul class="plain">${o.learns.map(t => `<li>${esc(t[0].toUpperCase() + t.slice(1))}</li>`).join("")}</ul>${o.limits.length ? `<h3>Ses limites</h3><ul class="plain">${o.limits.map(t => `<li>${esc(t)}</li>`).join("")}</ul>` : ""}${chosen ? "" : advice.notes.map(t => `<p class="s">${esc(t)}</p>`).join("")}</div></div>
+<div class="row end">${S.runs.length ? `<span class="s">Plan actuel : ${esc(S.plan.title)}, ${S.runs.length} essais.</span>` : "<span></span>"}<div class="row">${S.runs.length ? '<button data-go="essais">Garder le plan actuel</button>' : ""}<button class="go" id="choose">Créer la feuille d'essais</button></div></div></div>`;
+};
+/* Les essais dans l'espace des trois premiers réglages chiffrés. */
+function cube(points) {
+  const S = state.study, idx = S.factors.map((q, i) => q.kind === "quantitative" ? i : -1).filter(i => i >= 0);
+  if (S.factors.length !== 3 || idx.length !== 3) return "";
+  const P = ([x, y, z]) => [230 + (x - y) * 88, 140 + (x + y) * 34 - z * 74], count = new Map();
+  for (const p of points) { const c = idx.map(i => { const q = S.factors[i]; return +((2 * p[i] - q.low - q.high) / (q.high - q.low)).toFixed(2); }); count.set(c.join(), (count.get(c.join()) || 0) + 1); }
+  const v = []; for (const x of [-1, 1]) for (const y of [-1, 1]) for (const z of [-1, 1]) v.push([x, y, z]);
+  const lines = v.flatMap((a, i) => v.slice(i + 1).filter(b => a.filter((c, k) => c !== b[k]).length === 1).map(b => `<path d="M${P(a)}L${P(b)}" stroke="#a9bdd6" stroke-width="1.5" ${[a, b].some(p => p.every(c => c === -1)) ? 'stroke-dasharray="4 5"' : ""}/>`)).join("");
+  const dots = [...count].map(([k, n]) => [k.split(",").map(Number), n]).sort((a, b) => a[0][0] + a[0][1] - b[0][0] - b[0][1]).map(([c, n]) => { const [x, y] = P(c); return `<circle cx="${x}" cy="${y}" r="${n > 1 ? 12 : 8}" fill="${n > 1 ? "#ff7900" : "#1769c2"}" stroke="#fff" stroke-width="2"/>${n > 1 ? `<text x="${x}" y="${y + 5}" text-anchor="middle" font-weight="700">${n}</text>` : ""}`; }).join("");
+  const [a, b, c] = idx.map(i => esc(S.factors[i].name));
+  return `<figure><svg viewBox="0 0 460 320" role="img" aria-label="Position des essais" style="width:100%;max-width:520px" font-size="14">${lines}${dots}<text x="325" y="272">${a} ↗</text><text x="135" y="272" text-anchor="end">↖ ${b}</text><text x="4" y="22">↑ ${c}</text></svg><figcaption class="s">Chaque point est un essai.${[...count.values()].some(n => n > 1) ? " Le point orange est refait plusieurs fois, pour mesurer la dispersion." : ""}</figcaption></figure>`;
+}
+
+/* Essais ----------------------------------------------------------------- */
+const full = r => r.values.every(v => v != null);
+function firstEmpty() { const i = state.study?.runs.findIndex(r => !full(r)); cur = i > 0 ? i : 0; warned = null; }
+function runsTable() {
+  const S = state.study;
+  return `<div class="scroll"><table><thead><tr><th>Essai</th>${S.factors.map(q => `<th>${esc(q.name)}${q.unit ? `<br>${esc(q.unit)}` : ""}</th>`).join("")}${S.responses.map(r => `<th>${esc(r.name)}${r.unit ? `<br>${esc(r.unit)}` : ""}</th>`).join("")}</tr></thead><tbody>${S.runs.map((r, i) => `<tr class="${i === cur ? "on" : ""}"><td>${i + 1}${r.note ? ` <span title="${esc(r.note)}">✎</span>` : ""}</td>${r.settings.map(v => `<td>${esc(exact(v))}</td>`).join("")}${r.values.map(v => `<td><b>${esc(exact(v))}</b></td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+}
+HTML.essais = async () => {
+  const S = state.study, n = S.runs.length;
+  if (!n) return `<div class="pg"><div class="empty"><h1>Pas encore de feuille d'essais</h1><p class="lead">Choisissez d'abord un plan : il fixe les réglages de chaque essai.</p><button class="go" data-go="plan">Choisir un plan</button></div></div>`;
+  const r = S.runs[cur], before = S.runs[cur - 1], left = n - state.done;
+  return `<div class="pg"><div class="row" style="justify-content:space-between"><h1>Essai ${cur + 1} sur ${n}</h1><span class="s">${left ? `${left} à faire${S.needs.minutes ? `, environ ${duration(left * S.needs.minutes)}` : ""}` : "Tous les essais sont mesurés"}</span></div>
+<div class="two"><form class="run" id="run"><dl>${S.factors.map((q, i) => { const moved = before && before.settings[i] !== r.settings[i]; return `<div><dt>${esc(q.name)}${moved ? `<em>${q.kind === "categorical" ? "Changer" : r.settings[i] > before.settings[i] ? "Augmenter" : "Baisser"}, était à ${esc(exact(before.settings[i]))}</em>` : ""}</dt><dd>${esc(exact(r.settings[i]))}<small>${unit(q.unit)}</small></dd></div>`; }).join("")}</dl>
+<div class="two" style="gap:14px">${S.responses.map((q, i) => `<label>${esc(q.name)}${q.unit ? ` (${esc(q.unit)})` : ""}<input class="val" data-v="${i}" ${NUM} autocomplete="off" value="${esc(exact(r.values[i]))}"></label>`).join("")}</div>
+<label>Remarque (facultatif)<input id="note" autocomplete="off" value="${esc(r.note)}"></label><p class="err" id="problem" role="alert" hidden></p><div><button class="go">${left > 1 || (left === 1 && full(r)) ? "Enregistrer et continuer" : "Enregistrer"}</button></div></form>
+<div class="stack"><div class="dots" role="group" aria-label="Aller à un essai">${S.runs.map((q, i) => `<button data-run="${i}" class="${full(q) ? "full" : ""}" ${i === cur ? 'aria-current="true"' : ""} aria-label="Essai ${i + 1}${full(q) ? ", mesuré" : ""}">${i + 1}</button>`).join("")}</div>
+<div class="row"><button data-export="excel">Feuille Excel à remplir</button><button id="import">Importer un fichier</button><input type="file" id="file" accept=".xlsx,.csv" hidden></div>
+${runsTable()}</div></div>
+<div class="row end"><span class="s">${S.plan.metadata.randomized ? "L'ordre est tiré au sort : une dérive de la machine ne fausse pas le résultat." : ""}</span><button class="${state.complete ? "go" : ""}" data-go="resultats" ${state.complete ? "" : "disabled"}>Voir les résultats</button></div></div>`;
+};
+AFTER.essais = () => { const v = $("[data-v]"); if (v && !v.value) v.focus({ preventScroll: true }); };
+
+/* Résultats -------------------------------------------------------------- */
+const tone = c => c === "Fiable" ? ["g", "✓"] : /^À/.test(c) ? ["o", "!"] : ["r", "✕"];
+const need = async () => { const name = state.study.responses[resp = Math.min(resp, state.study.responses.length - 1)].name; if (report?.response !== name) report = await api("results", { response: name }); if (!best) best = await api("best"); if (!settings) settings = { ...best.settings }; };
+const ctx = () => ({ S: state.study, R: report, B: best, U: state.study.responses[resp].unit, f, pct, p: pv, esc });
+HTML.resultats = async () => {
+  await need();
+  const S = state.study, id = STEPS[step][0], c = report.summary, [t, mark] = tone(c.confidence);
+  const body = tab === "comprendre" ? `<article class="cours">${COURS[id](ctx())}</article>` : (tab === "detail" ? DETAIL : RESULT)[id]();
+  return `<nav class="steps" aria-label="Étapes de l'analyse">${STEPS.map(([, n], i) => `<button data-step="${i}" ${i === step ? 'aria-current="step"' : ""}><i>${i + 1}</i><span>${n}</span></button>`).join("")}</nav>
+<div class="pg"><div class="row" style="justify-content:space-between"><div class="seg" role="tablist" aria-label="Niveau de détail">${[["resultat", "Résultat"], ["detail", "Détail"], ["comprendre", "Comprendre"]].map(([v, n]) => `<button role="tab" data-tab="${v}" aria-selected="${tab === v}">${n}</button>`).join("")}</div>
+${S.responses.length > 1 && step < 5 ? `<div class="seg" role="group" aria-label="Mesure étudiée">${S.responses.map((r, i) => `<button data-resp="${i}" aria-pressed="${i === resp}">${esc(r.name)}</button>`).join("")}</div>` : ""}</div>
+${step === 0 && tab === "resultat" ? `<div class="conf ${t}"><i aria-hidden="true">${mark}</i><div><b>${esc(c.confidence)}</b><p>${c.reasons.map(esc).join(" ")}</p></div></div>` : ""}
+${body}
+<div class="row end">${step ? `<button data-step="${step - 1}">${STEPS[step - 1][1]}</button>` : "<span></span>"}${step < 5 ? `<button class="go" data-step="${step + 1}">Continuer : ${STEPS[step + 1][1]}</button>` : '<button class="go" data-go="rapport">Créer le rapport</button>'}</div></div>`;
+};
+const badge = v => { const k = { "Effet prouvé": ["g", "✓"], "Piste à confirmer": ["o", "~"], "Réponse courbe": ["o", "~"] }[v]; return !v ? "" : `<span class="mark ${k ? k[0] : ""}" style="font-weight:600">${k ? `<i aria-hidden="true">${k[1]}</i>` : ""}${esc(v)}</span>`; };
+const names = l => l.length < 2 ? l.join("") : l.slice(0, -1).join(", ") + " et " + l.at(-1);
+const RESULT = {
+  anova() {
+    const A = report.anova, proved = A.rows.filter(r => r.verdict === "Effet prouvé"), hint = A.rows.filter(r => r.verdict === "Piste à confirmer"), P = A.r2_predicted;
+    return `<h1>Quels effets sont prouvés ?</h1><p class="say">${proved.length ? `${proved.length} effet${proved.length > 1 ? "s sont prouvés" : " est prouvé"} : ${names(proved.map(r => esc(r.source)))}.` : "Aucun effet n'est prouvé avec ces essais."}</p>
+<div class="scroll"><table><thead><tr><th>Source</th><th>Part des écarts</th><th>F</th><th>Valeur p</th><th class="l">Lecture</th></tr></thead><tbody>${A.rows.map(r => `<tr><td>${esc(r.source)}</td><td>${r.share == null ? "" : f(100 * r.share, 3) + " %"}</td><td>${f(r.f)}</td><td>${pv(r.p)}</td><td class="l">${badge(r.verdict)}</td></tr>`).join("")}</tbody></table></div>
+${hint.length ? `<p class="lead">Les pistes à confirmer passent le seuil de 0,05, mais de justesse pour un plan qui teste plusieurs effets à la fois.</p>` : ""}
+<p><b>Qualité du modèle.</b> Il explique ${pct(A.r2)} des écarts entre les essais${P == null ? "." : P <= 0 ? ", mais il ne sait pas prévoir un essai nouveau." : ` et en prévoirait ${pct(P)} sur un essai nouveau.`}</p>
+${report.can_simplify ? `<div class="conf n"><i aria-hidden="true">i</i><div><b>${report.simplified ? "Modèle limité aux effets démontrés" : "Un modèle plus simple prévoit mieux"}</b><p>${report.simplified ? "Les effets non démontrés ont été retirés du calcul." : "En gardant seulement les effets démontrés, la prévision d'un essai nouveau s'améliore."}</p><button id="simplify">${report.simplified ? "Revenir au modèle complet" : "Utiliser le modèle plus simple"}</button></div></div>` : ""}`;
+  },
+  effets() {
+    const c = report.summary;
+    return `<h1>Qu'est-ce qui compte, et de combien ?</h1><ul class="plain say">${c.findings.map(t => `<li>${esc(t)}</li>`).join("")}</ul>${c.not_seen.length ? `<p>Sans effet visible : ${esc(names(c.not_seen))}. Cela ne prouve pas qu'il n'y en a aucun.</p>` : ""}
+<figure><h2>Les effets, du plus grand au plus petit</h2><div class="plot" data-plot="pareto"></div><figcaption>Une barre qui dépasse le trait rouge est un effet trop grand pour venir du hasard.</figcaption></figure>
+<figure><h2>Comment chaque réglage agit</h2><div class="plot" data-plot="main"></div><figcaption>Pente forte, effet important. Les barres verticales montrent l'incertitude.</figcaption></figure>`;
+  },
+  interactions() {
+    const all = report.interactions, clear = all.filter(x => x.status === "Interaction nette");
+    if (!all.length) return `<h1>Quels réglages agissent ensemble ?</h1><p class="lead">Il faut au moins deux réglages pour parler d'interaction.</p>`;
+    return `<h1>Quels réglages agissent ensemble ?</h1><p class="say">${clear.length ? `${names(clear.map(x => `${esc(x.first)} avec ${esc(x.second)}`))}.` : all.every(x => !x.lines.length) ? "Ce plan ne permet pas de le dire." : "Aucune interaction n'est démontrée."}</p>
+<div class="pairs">${all.map((x, i) => { const k = { "Interaction nette": ["g", "✓"], "Piste à confirmer": ["o", "~"] }[x.status] || ["", x.lines.length ? "=" : "?"]; return `<figure><h3>${esc(x.first)} et ${esc(x.second)}</h3><span class="mark ${k[0]}"><i aria-hidden="true" ${k[0] ? "" : 'style="background:#64748b"'}>${k[1]}</i>${esc(x.status)}</span>${x.lines.length ? `<div class="plot" data-pair="${i}"></div>` : ""}<figcaption>${esc(x.message)}</figcaption></figure>`; }).join("")}</div>`;
+  },
+  controle() {
+    return `<h1>Peut-on croire le modèle ?</h1><ul class="plain">${report.check.messages.map(t => `<li>${esc(t)}</li>`).join("")}</ul>
+<div class="two"><figure><h2>Mesuré et prévu</h2><div class="plot" data-plot="observed"></div><figcaption>Plus les points sont près de la ligne, mieux le modèle décrit les essais.</figcaption></figure>
+<figure><h2>Droite de Henry</h2><div class="plot" data-plot="henry"></div><figcaption>Si les points suivent la droite, les erreurs restantes ressemblent à un hasard ordinaire.</figcaption></figure></div>`;
+  },
+  prediction() {
+    const S = state.study, q = S.factors.filter(x => x.kind === "quantitative");
+    if (!axes || axes.some(a => !q.some(x => x.name === a)) || axes[0] === axes[1]) axes = q.slice(0, 2).map(x => x.name);
+    const limited = S.responses.some(r => r.goal === "target" || r.limit != null);
+    if (chart === "zone" && !limited) chart = "contour";
+    return `<h1>Que donnera un autre réglage ?</h1>${best.trusted ? "" : `<div class="conf r"><i aria-hidden="true">!</i><div><b>Prévision peu fiable</b><p>Au moins une mesure est mal prévue par le modèle. Servez-vous de cet écran pour vous orienter, pas pour décider.</p></div></div>`}
+<div class="pred" id="pred" aria-live="polite"></div>
+<div class="two"><div class="stack">${S.factors.map((x, i) => x.kind === "categorical" ? `<label>${esc(x.name)}<select data-set="${i}">${x.levels.map(l => `<option ${settings[x.name] === l ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></label>` : `<div class="slide"><div class="top"><label for="sl${i}">${esc(x.name)}</label><output id="out${i}">${f(settings[x.name])}${unit(x.unit)}</output></div><input type="range" id="sl${i}" data-set="${i}" min="${x.low}" max="${x.high}" step="${(x.high - x.low) / 100}" value="${settings[x.name]}"><div class="ends"><span>${f(x.low)}</span><span>conseillé : ${f(best.settings[x.name])}</span><span>${f(x.high)}</span></div></div>`).join("")}<div><button id="reset">Revenir au réglage conseillé</button></div></div>
+${q.length > 1 ? `<div class="stack"><div class="seg" role="group" aria-label="Type de graphique">${[...(limited ? [["zone", "Zone conforme"]] : []), ["contour", "Carte"], ["surface", "Surface 3D"]].map(([v, t]) => `<button data-chart="${v}" aria-pressed="${chart === v}">${t}</button>`).join("")}</div>
+${q.length > 2 ? `<div class="two" style="gap:14px">${["En largeur", "En hauteur"].map((t, i) => `<label>${t}<select data-axis="${i}">${q.map(x => `<option ${axes[i] === x.name ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></label>`).join("")}</div>` : ""}
+<figure><div class="plot" id="map" style="min-height:440px"></div>${chart === "zone" ? `<div class="legend"><span><i style="background:#1769c2"></i>Conforme</span><span><i style="background:#a9cdf3"></i>De justesse</span><span><i style="background:#e8ebf0"></i>Hors limite</span></div>` : ""}<figcaption id="mapcap"></figcaption></figure></div>` : ""}</div>`;
+  },
+  reglage() {
+    const S = state.study, b = best, kept = S.confirmation || {};
+    return `<h1>${b.reachable ? "Le réglage conseillé" : "Aucun réglage essayé ne tient toutes les limites"}</h1>${b.reachable ? "" : '<p class="lead">Voici celui qui s\'en approche le plus. Élargissez une plage ou revoyez une limite.</p>'}
+<div class="best">${S.factors.map(q => `<div><span>${esc(q.name)}</span><strong>${esc(f(b.settings[q.name]))}<small>${unit(q.unit)}</small></strong></div>`).join("")}</div>
+<div class="pred">${b.predictions.map(predCard).join("")}</div>
+${b.edges.length ? `<p>Ce réglage touche le bord de la plage pour ${names(b.edges.map(x => `« ${esc(x)} »`))} : un réglage encore meilleur existe peut-être au-delà.</p>` : ""}
+${b.trusted ? "" : `<div class="conf r"><i aria-hidden="true">!</i><div><b>À ne pas appliquer sans vérifier</b><p>Au moins une mesure est mal prévue par le modèle. Faites les essais de confirmation avant de décider.</p></div></div>`}
+<section class="stack"><h2>Confirmer avec trois essais</h2><p class="lead">Réglez la machine sur ces valeurs, faites trois pièces et notez les mesures.</p>
+${S.responses.map((r, i) => `<div class="item" style="grid-template-columns:minmax(0,1.4fr) repeat(3,minmax(0,1fr))"><b>${esc(r.name)}${r.unit ? ` (${esc(r.unit)})` : ""}</b>${[0, 1, 2].map(k => `<label>Pièce ${k + 1}<input ${NUM} data-c="${i}.${k}" autocomplete="off" value="${esc(exact(kept[r.name]?.[k]))}"></label>`).join("")}<p class="foot" id="check${i}" role="status"></p></div>`).join("")}<div><button id="confirm">Comparer à la prévision</button></div></section>`;
+  },
+};
+const predCard = x => { const [t, m] = { "Conforme": ["g", "✓"], "De justesse": ["o", "~"], "Hors limite": ["r", "✕"] }[x.status] || ["n", ""]; return `<div class="${t}"><span style="color:var(--ink)">${esc(x.response)}</span><strong>${f(x.mean)}${unit(x.unit)}</strong>${m ? `<b>${m} ${x.status}</b>` : ""}<p>${x.low == null ? "Incertitude non calculable" : `Une pièce : entre ${f(x.low)} et ${f(x.high)}`}</p></div>`; };
+const DETAIL = {
+  anova() {
+    const A = report.anova;
+    return `<h1>ANOVA détaillée</h1><p class="lead">F compare chaque effet au hasard. Plus F est grand, plus p est petit, plus l'effet est sûr.${A.lenth ? " Sans essai répété, l'erreur est estimée par la méthode de Lenth, à partir des petits effets." : ""}${A.split_plot ? " Un réglage est difficile à changer : l'analyse utilise deux erreurs, une pour lui et une pour les autres." : ""}</p>
+<div class="scroll"><table><thead><tr><th>Source</th><th>DDL</th><th>Somme des carrés</th><th>Carré moyen</th><th>F</th><th>Valeur p</th></tr></thead><tbody>${A.rows.map(r => `<tr><td>${esc(r.source)}</td><td>${f(r.df)}</td><td>${f(r.ss, 5)}</td><td>${f(r.ms, 5)}</td><td>${f(r.f, 5)}</td><td>${pv(r.p)}</td></tr>`).join("")}</tbody></table></div>
+<div class="big4"><div>R²<strong>${pct(A.r2)}</strong><span class="s">part expliquée</span></div><div>R² ajusté<strong>${pct(A.r2_adjusted)}</strong><span class="s">corrigé du nombre de termes</span></div><div>R² prédit<strong>${pct(A.r2_predicted)}</strong><span class="s">part prévue sur un essai nouveau</span></div><div>S<strong>${f(A.s)}</strong><span class="s">erreur type du modèle${unit(state.study.responses[resp].unit) ? ", en" + unit(state.study.responses[resp].unit) : ""}</span></div></div>
+<h2>Manque d'ajustement</h2><p class="lead">Il compare l'erreur du modèle à la dispersion des essais répétés. Une valeur p sous 0,05 dit que le modèle oublie quelque chose.</p><div class="scroll"><table><thead><tr><th>Source</th><th>DDL</th><th>Somme des carrés</th><th>F</th><th>Valeur p</th></tr></thead><tbody>${A.lack_of_fit.map(r => `<tr><td>${esc(r.Source)}</td><td>${f(r.DDL)}</td><td>${f(r.Somme_carres)}</td><td>${f(r.F)}</td><td>${pv(r.p)}</td></tr>`).join("")}</tbody></table></div>
+${[...A.warnings, ...(A.dropped.length ? ["Termes impossibles à séparer, retirés du modèle : " + A.dropped.join(", ") + "."] : [])].map(t => `<p>${esc(t)}</p>`).join("")}`;
+  },
+  effets() {
+    return `<h1>Coefficients du modèle</h1><p class="lead">Les réglages sont ramenés entre −1 (minimum) et +1 (maximum), pour les comparer entre eux. L'effet complet d'un réglage vaut deux fois son coefficient.</p>
+<div class="scroll"><table><thead><tr><th>Terme</th><th>Coefficient codé</th><th>Erreur type</th><th>T</th><th>Valeur p</th></tr></thead><tbody>${report.effects.coefficients.map(r => `<tr><td>${esc(r.term)}</td><td>${f(r.value, 5)}</td><td>${f(r.error)}</td><td>${f(r.t)}</td><td>${pv(r.p)}</td></tr>`).join("")}</tbody></table></div>`;
+  },
+  interactions() {
+    return `<h1>Chaque paire en détail</h1><p class="lead">Prévision aux quatre coins de chaque paire. Sans interaction, le changement serait le même sur les deux lignes.</p>${report.interactions.map(x => { const u = state.study.responses[resp].unit; return `<section class="stack"><h3>${esc(x.first)} et ${esc(x.second)} : ${esc(x.status.toLowerCase())}${x.p == null ? "" : `, p = ${pv(x.p)}`}</h3>${x.lines.length ? `<div class="scroll"><table><thead><tr><th>${esc(x.second)}</th><th>${esc(x.first)} : ${f(x.lines[0].x[0])}${unit(x.first_unit)}</th><th>${esc(x.first)} : ${f(x.lines[0].x.at(-1))}${unit(x.first_unit)}</th><th>Changement</th></tr></thead><tbody>${x.lines.map(l => `<tr><td>${f(l.level)}${unit(x.second_unit)}</td><td>${f(l.y[0])}${unit(u)}</td><td>${f(l.y.at(-1))}${unit(u)}</td><td>${l.y.at(-1) > l.y[0] ? "+" : ""}${f(l.y.at(-1) - l.y[0], 3)}</td></tr>`).join("")}</tbody></table></div>` : `<p>${esc(x.message)}</p>`}</section>`; }).join("")}`;
+  },
+  controle() {
+    const C = report.check;
+    return `<h1>Résidus et tests</h1>${C.residuals ? '<figure><div class="plot" data-plot="residuals"></div><figcaption>Quatre vues des écarts entre mesures et modèle : droite de Henry, résidus selon la prévision, répartition, et ordre des essais.</figcaption></figure>' : ""}
+<div class="scroll"><table><thead><tr><th>Test</th><th>Statistique</th><th>Valeur p</th><th class="l">Lecture</th></tr></thead><tbody>${C.tests.map(r => `<tr><td>${esc(r.Test)}</td><td>${f(r.Statistique)}</td><td>${pv(r.p)}</td><td class="l">${esc(r.Conclusion)}</td></tr>`).join("")}</tbody></table></div>
+<h2>Essai par essai</h2><div class="scroll"><table><thead><tr><th>Essai</th><th>Mesuré</th><th>Prévu</th><th>Écart</th></tr></thead><tbody>${C.runs.map(r => `<tr><td>${r.run}</td><td>${f(r.observed, 6)}</td><td>${f(r.predicted, 6)}</td><td>${f(r.gap, 3)}</td></tr>`).join("")}</tbody></table></div>`;
+  },
+  prediction() {
+    const S = state.study;
+    return `<h1>Les intervalles au réglage choisi</h1><p class="lead">Réglage : ${S.factors.map(q => `${esc(q.name)} ${esc(f(settings[q.name]))}${unit(q.unit)}`).join(", ")}. Les intervalles sont calculés à 95 %.</p><div class="scroll"><table><thead><tr><th>Mesure</th><th>Prévision</th><th>Moyenne, entre</th><th>Une pièce, entre</th></tr></thead><tbody id="intervals"></tbody></table></div>`;
+  },
+  reglage() {
+    const S = state.study, wish = r => r.goal === "target" ? `${f(r.target)} ± ${f(r.tolerance)}` : r.limit == null ? (r.goal === "minimize" ? "la plus petite" : "la plus grande") : `${r.goal === "minimize" ? "au plus" : "au moins"} ${f(r.limit)}`;
+    return `<h1>Le réglage conseillé en chiffres</h1><div class="scroll"><table><thead><tr><th>Mesure</th><th>Souhait</th><th>Prévision</th><th>Moyenne, entre</th><th>Une pièce, entre</th><th class="l">État</th></tr></thead><tbody>${best.predictions.map((x, i) => `<tr><td>${esc(x.response)}</td><td>${wish(S.responses[i])}${unit(x.unit)}</td><td>${f(x.mean)}</td><td>${x.mean_low == null ? "" : `${f(x.mean_low)} et ${f(x.mean_high)}`}</td><td>${x.low == null ? "" : `${f(x.low)} et ${f(x.high)}`}</td><td class="l">${esc(x.status)}</td></tr>`).join("")}</tbody></table></div>
+<p class="lead">Sans limite donnée, le logiciel cherche la plus petite ou la plus grande valeur possible dans les plages essayées, en donnant la même importance à chaque mesure.</p>`;
+  },
+};
+
+/* Graphiques ------------------------------------------------------------- */
+const CONFIG = { displaylogo: false, responsive: true, displayModeBar: "hover", modeBarButtonsToRemove: ["lasso2d", "select2d", "autoScale2d"], toImageButtonOptions: { format: "png", scale: 2 } };
+const AX = { showline: true, linecolor: "#111827", gridcolor: "#e5e7eb", griddash: "dot", zeroline: false, ticks: "outside" };
+const LAY = { font: { family: "Barlow, Segoe UI, sans-serif", size: 14, color: "#111827" }, paper_bgcolor: "rgba(0,0,0,0)", plot_bgcolor: "white", separators: ", " };
+const draw = (e, fig) => Plotly.react(e, fig.data, { ...fig.layout, autosize: true }, CONFIG);
+function henry() {
+  /* La première vue des « quatre résidus » du moteur, seule. */
+  const R = report.check.residuals; if (!R) return null;
+  const data = R.data.filter(t => (t.xaxis || "x") === "x" && (t.yaxis || "y") === "y").map(t => ({ ...t, showlegend: false }));
+  const pick = k => { const { domain, anchor, ...rest } = R.layout[k]; return rest; };
+  return { data, layout: { ...LAY, height: 460, margin: { l: 70, r: 20, t: 20, b: 60 }, xaxis: pick("xaxis"), yaxis: pick("yaxis") } };
+}
+function pairFigure(x) {
+  const on = x.status === "Interaction nette" || x.status === "Piste à confirmer", colors = on ? ["#1769c2", "#ff7900", "#2f9e44", "#7c3aed"] : ["#64748b", "#94a3b8", "#475569", "#a8b2c1"];
+  const all = report.interactions.flatMap(p => p.lines.flatMap(l => l.y)), lo = Math.min(...all), hi = Math.max(...all), m = (hi - lo) * .1 || 1;
+  return { data: x.lines.map((l, i) => ({ x: l.x, y: l.y, type: "scatter", mode: "lines", name: `${x.second} : ${f(l.level)}${x.second_unit ? " " + x.second_unit : ""}`, line: { color: colors[i % 4], width: 3, dash: i % 2 ? "dash" : "solid" } })), layout: { ...LAY, height: 290, plot_bgcolor: on ? "white" : "#eceff3", margin: { l: 56, r: 10, t: 10, b: 90 }, xaxis: { ...AX, title: { text: x.first + (x.first_unit ? ` (${x.first_unit})` : "") } }, yaxis: { ...AX, range: [lo - m, hi + m] }, legend: { orientation: "h", x: 0, y: -.32 }, showlegend: true } };
+}
+async function drawMap() {
+  const e = $("#map"); if (!e) return;
+  const [a, b] = axes, S = state.study, key = JSON.stringify([axes, settings, chart, resp]);
+  e.dataset.key = key;
+  let fig, caption = "";
+  if (chart === "zone") {
+    const z = await api("zone", { first: a, second: b, settings }), q = n => S.factors.find(x => x.name === n), t = n => n + (q(n).unit ? ` (${q(n).unit})` : "");
+    fig = { data: [{ type: "heatmap", x: z.x, y: z.y, z: z.state, zmin: 0, zmax: 2, showscale: false, hoverinfo: "x+y", colorscale: [[0, "#e8ebf0"], [.33, "#e8ebf0"], [.34, "#a9cdf3"], [.66, "#a9cdf3"], [.67, "#1769c2"], [1, "#1769c2"]] }, { x: [settings[a]], y: [settings[b]], mode: "markers", marker: { color: "#ff7900", size: 18, line: { color: "white", width: 3 } }, hoverinfo: "skip" }], layout: { ...LAY, height: 440, showlegend: false, margin: { l: 70, r: 16, t: 10, b: 60 }, xaxis: { ...AX, title: { text: t(a) } }, yaxis: { ...AX, title: { text: t(b) } } } };
+    caption = z.share ? `Environ ${f(100 * z.share, 2)} % de cette carte tient toutes les limites.` : "Aucun point de cette carte ne tient toutes les limites.";
+  } else { fig = await api("surface", { response: report.response, first: a, second: b, settings, kind: chart }); fig.layout.height = 440; caption = `${report.response} selon ${a} et ${b}. Point orange : le réglage des curseurs.`; }
+  if (!e.isConnected || e.dataset.key !== key) return;
+  $("#mapcap").textContent = caption;
+  await draw(e, fig);
+  if (chart !== "surface") { e.removeAllListeners?.("plotly_click"); e.on("plotly_click", ev => { const p = ev.points[0]; setAll({ [a]: p.x, [b]: p.y }); }); }
+}
+function setAll(values) { Object.assign(settings, values); state.study.factors.forEach((q, i) => { const s = $("#sl" + i); if (s) { s.value = settings[q.name]; $("#out" + i).textContent = f(settings[q.name]) + (q.unit ? " " + q.unit : ""); } }); refresh(); }
+let ticket = 0, timer;
+function refresh() {
+  clearTimeout(timer);
+  timer = setTimeout(guard(async () => {
+    const mine = ++ticket, a = await api("predict", { settings });
+    if (mine !== ticket) return;
+    if ($("#pred")) $("#pred").innerHTML = nice(a.predictions.map(predCard).join(""));
+    if ($("#intervals")) $("#intervals").innerHTML = a.predictions.map(x => `<tr><td>${esc(x.response)}</td><td>${f(x.mean)}${unit(x.unit)}</td><td>${x.mean_low == null ? "" : `${f(x.mean_low)} et ${f(x.mean_high)}`}</td><td>${x.low == null ? "" : `${f(x.low)} et ${f(x.high)}`}</td></tr>`).join("");
+    await drawMap();
+  }), 60);
+}
+AFTER.resultats = async () => {
+  const figs = { pareto: report.effects.pareto, main: report.effects.main, observed: report.check.observed, residuals: report.check.residuals, henry: null };
+  for (const e of $$("[data-plot]")) { const fig = e.dataset.plot === "henry" ? henry() : figs[e.dataset.plot]; if (fig) await draw(e, fig); else e.textContent = "Ce graphique demande plus d'essais que de termes dans le modèle."; }
+  for (const e of $$("[data-pair]")) await draw(e, pairFigure(report.interactions[e.dataset.pair]));
+  if ($("#pred") || $("#intervals")) refresh();
+  if (step === 5 && tab === "resultat" && state.study.confirmation) await showChecks(state.study.confirmation);
+};
+async function showChecks(values) {
+  const a = await api("confirm", { values });
+  state.undo = a.undo; state.study.confirmation = values; frame();
+  a.checks.forEach((x, i) => { const e = $("#check" + i); if (!e) return; const [t, m, h] = x.observed == null ? ["n", "", `Moyenne de trois pièces attendue autour de ${f(x.mean)}${unit(x.unit)}.`] : x.confirmed === false ? ["r", "✕", "Non confirmé."] : !x.within_limit ? ["o", "!", "La prévision est juste, mais la limite est dépassée."] : x.confirmed ? ["g", "✓", "Confirmé."] : ["n", "", "Comparaison sans intervalle."]; e.className = "foot"; e.innerHTML = nice(`${m ? `<b class="${t}" style="background:none">${m} ${h}</b>` : h} ${x.observed == null ? "" : `Moyenne ${f(x.observed)}${unit(x.unit)}${x.low == null ? "" : `, attendue entre ${f(x.low)} et ${f(x.high)}`}. ${esc(x.message)}`}`); });
+}
+
+/* Rapport ---------------------------------------------------------------- */
+HTML.rapport = async () => {
+  await need();
+  return `<div class="pg"><div><h1>Partager les résultats</h1><p class="lead">Le rapport suit l'ordre de l'analyse, de l'ANOVA au réglage conseillé.</p></div>
+<div class="two"><div class="stack"><h2>Rapport PDF</h2><p>Conclusions, tableau d'ANOVA, graphiques, réglage conseillé, confirmation et liste des essais.</p><div><button class="go" data-export="pdf">Créer le rapport PDF</button></div></div>
+<div class="stack"><h2>Fichier Excel</h2><p>Les essais et leurs mesures, dans l'ordre de réalisation.</p><div><button data-export="excel">Créer le fichier Excel</button></div></div></div><p id="done" role="status"></p></div>`;
+};
+async function pictures() {
+  const images = {}, holder = document.createElement("div");
+  holder.style.cssText = "position:absolute;left:-9999px;width:900px"; document.body.append(holder);
+  try {
+    for (const [i, r] of state.study.responses.entries()) {
+      const R = await api("results", { response: r.name }), q = state.study.factors.filter(x => x.kind === "quantitative");
+      const figs = { pareto: R.effects.pareto, main: R.effects.main, observed: R.check.observed };
+      if (q.length > 1) figs.contour = await api("surface", { response: r.name, first: q[0].name, second: q[1].name, settings: best.settings, kind: "contour" });
+      for (const [k, fig] of Object.entries(figs)) images[`${i}.${k}`] = await Plotly.toImage({ data: fig.data, layout: { ...fig.layout, width: 900, paper_bgcolor: "white" } }, { format: "png", width: 900, height: fig.layout.height || 480, scale: 1.6 });
+    }
+  } finally { holder.remove(); }
+  return images;
+}
+
+/* Actions ---------------------------------------------------------------- */
+const CLICK = {
+  go: b => go(b.dataset.go),
+  new: async b => { adopt(await api("new", { kind: b.dataset.new })); resp = cur = chosen = 0; axes = advice = draft = null; view = b.dataset.new === "blank" ? "decrire" : "resultats"; step = 0; tab = "resultat"; await render(true); },
+  open: async b => { adopt(await api("open", { file: b.dataset.open })); resp = chosen = step = 0; tab = "resultat"; axes = advice = draft = null; view = state.complete ? "resultats" : state.study.runs.length ? "essais" : "decrire"; firstEmpty(); await render(true); },
+  show: b => api("show", { target: b.dataset.show }),
+  add: async b => { const k = b.dataset.add; draft[k].push(k === "factors" ? { name: "", unit: "", kind: "quantitative", low: null, high: null, levels: [], hard: false } : { name: "", unit: "", goal: "minimize", limit: null, target: null, tolerance: null }); await render(); $(`[data-f="${k}.${draft[k].length - 1}.name"]`).focus(); },
+  del: async b => { const [k, i] = b.dataset.del.split("."); draft[k].splice(+i, 1); await render(); },
+  opt: async b => { chosen = +b.dataset.opt; await render(); $(`[data-opt="${chosen}"]`).focus(); },
+  run: async b => { cur = +b.dataset.run; warned = null; await render(); },
+  step: async b => { step = +b.dataset.step; tab = "resultat"; await render(true); },
+  tab: async b => { tab = b.dataset.tab; await render(true); $(`[data-tab="${tab}"]`).focus(); },
+  resp: async b => { resp = +b.dataset.resp; await render(); },
+  chart: async b => { chart = b.dataset.chart; await render(); },
+  export: async b => {
+    b.disabled = true;
+    try {
+      const a = await api("export", { kind: b.dataset.export, images: b.dataset.export === "pdf" ? await pictures() : null }), d = $("#done");
+      if (d) d.innerHTML = nice(`« ${esc(a.name)} » est enregistré. <button class="link" data-show="export">Ouvrir le fichier</button> <button class="link" data-show="folder">Ouvrir le dossier</button>`); else { toast(`« ${a.name} » est enregistré dans vos documents.`); await api("show", { target: "export" }); }
+    } finally { b.disabled = false; }
+  },
+};
+const IDS = {
+  undo: async () => { draft = null; adopt(await api("undo")); advice = null; cur = Math.min(cur, Math.max(0, state.study.runs.length - 1)); await render(); toast("Dernière action annulée."); },
+  toplan: async () => { if (!await saveDescription()) return; if (state.missing.length) { await render(); const m = state.missing[0]; problem(m.text, m.field); return; } view = "plan"; await render(true); },
+  choose: async () => { if (await change("choose", { position: chosen }, "Changer de plan")) { cur = 0; view = "essais"; await render(true); } },
+  import: () => $("#file").click(),
+  simplify: async () => { await change("simplify", { response: report.response, value: !report.simplified }); await render(); },
+  reset: () => setAll(best.settings),
+  confirm: async () => { const values = {}; for (const [i, r] of state.study.responses.entries()) values[r.name] = [0, 1, 2].map(k => { const t = $(`[data-c="${i}.${k}"]`).value; if (t.trim() && num(t) == null) { const e = new Error(`${r.name}, pièce ${k + 1} : « ${t} » n'est pas un nombre.`); e.shown = true; throw e; } return num(t); }); if (!Object.values(values).flat().some(v => v != null)) return toast("Saisissez au moins une mesure."); await showChecks(values); },
+};
+document.addEventListener("click", guard(async e => {
+  const b = e.target.closest("button"); if (!b || b.disabled || b.closest("dialog")) return;
+  if (IDS[b.id]) return IDS[b.id]();
+  for (const k in CLICK) if (b.dataset[k] != null) return CLICK[k](b);
+}));
+document.addEventListener("input", e => {
+  const d = e.target.dataset;
+  if (d.f && e.target.type !== "checkbox") { setPath(d.f, e.target.value); e.target.classList.remove("bad"); }
+  if (d.set != null && e.target.type === "range") { const q = state.study.factors[d.set], v = +(+e.target.value).toPrecision(8); settings[q.name] = v; $("#out" + d.set).textContent = f(v) + (q.unit ? " " + q.unit : ""); refresh(); }
+});
+document.addEventListener("change", guard(async e => {
+  const t = e.target, d = t.dataset;
+  if (d.f) { if (t.type === "checkbox") setPath(d.f, t.checked); else if (t.tagName === "SELECT") await render(); }
+  else if (d.need) { const needs = { ...state.study.needs, [d.need]: t.type === "checkbox" ? t.checked : t.value }; await change("describe", { description: { needs } }); advice = null; chosen = 0; await render(); }
+  else if (d.set != null && t.tagName === "SELECT") { settings[state.study.factors[d.set].name] = t.value; refresh(); }
+  else if (d.axis) { const i = +d.axis; if (axes[1 - i] === t.value) axes[1 - i] = axes[i]; axes[i] = t.value; await render(); }
+  else if (t.id === "file" && t.files[0]) {
+    const file = t.files[0], content = await new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result.split(",", 2)[1] || ""); r.onerror = no; r.readAsDataURL(file); }); t.value = "";
+    const a = await api("import_preview", { name: file.name, content });
+    if (!a.changes.length) return toast("Ce fichier n'apporte aucune mesure nouvelle.");
+    const dlg = $("#ask");
+    dlg.innerHTML = nice(`<form method="dialog"><h2>Importer ${a.changes.length} mesure${a.changes.length > 1 ? "s" : ""} ?</h2>${a.replaced ? `<p class="err">${a.replaced} mesure${a.replaced > 1 ? "s déjà saisies seront remplacées" : " déjà saisie sera remplacée"}.</p>` : ""}<div class="scroll" style="max-height:320px"><table><thead><tr><th>Essai</th><th>Mesure</th><th>Avant</th><th>Après</th></tr></thead><tbody>${a.changes.map(c => `<tr><td>${c.run}</td><td>${esc(c.name)}</td><td>${exact(c.before)}</td><td><b>${exact(c.after)}</b></td></tr>`).join("")}</tbody></table></div><div class="row"><button value="oui" class="go">Importer</button><button value="">Ne rien changer</button></div></form>`);
+    dlg.returnValue = ""; dlg.showModal();
+    await new Promise(ok => dlg.addEventListener("close", ok, { once: true }));
+    if (dlg.returnValue === "oui") { adopt(await api("import_apply")); firstEmpty(); await render(); toast("Mesures importées."); }
+  }
+}));
+document.addEventListener("submit", guard(async e => {
+  if (e.target.id !== "run") return;
+  e.preventDefault();
+  const values = $$("[data-v]").map(i => i.value), key = cur + "|" + values.join("|");
+  const empty = values.findIndex(v => !v.trim());
+  if (empty >= 0) { problem(`Essai ${cur + 1} : il manque la mesure « ${state.study.responses[empty].name} ».`); $(`[data-v="${empty}"]`).focus(); return; }
+  try {
+    const a = await change("measure", { run: cur, values, note: $("#note").value, confirmed: warned === key });
+    if (a.warning) { warned = key; problem(a.warning); return; }
+  } catch (x) { problem(x.message); return; }
+  warned = null;
+  const next = state.study.runs.findIndex((r, i) => i > cur && !full(r)), any = state.study.runs.findIndex(r => !full(r));
+  if (next >= 0 || any >= 0) cur = next >= 0 ? next : any;
+  await render(true);
+  if (state.complete) toast("Tous les essais sont mesurés. Les résultats sont prêts.");
+}));
+render(true);
