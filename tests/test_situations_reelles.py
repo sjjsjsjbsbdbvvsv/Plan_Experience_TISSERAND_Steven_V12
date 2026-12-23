@@ -10,6 +10,7 @@ import time
 
 import pytest
 
+from logiciel.dossier import write_story
 from logiciel.etude import Library, UserError
 from logiciel.serveur import Session
 
@@ -217,3 +218,11 @@ def test_power_cut_keeps_every_saved_measure(tmp_path):
         newest = max((tmp_path / "Études").glob("*.etude.json"), key=lambda path: path.stat().st_mtime)
         study = Library(tmp_path).load(newest.name)
         assert study["runs"][0]["values"][0] >= int(printed[-1])
+
+
+def test_report_counts_only_measured_runs(session):
+    session.do_measure(3, ["", "118"], skipped=True)
+    runs = write_story(session.study, session._analyse()).opening[-1]
+    assert ("Sans mesure complète", "L'essai 4 : l'analyse s'appuie sur les autres") in runs.facts
+    limits = {row["Mesure"]: row.get("Dans la limite", "–") for row in runs.table}
+    assert not limits["Écart de forme"].endswith(str(len(session.study["runs"])))

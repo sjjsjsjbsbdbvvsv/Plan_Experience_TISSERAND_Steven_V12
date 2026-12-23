@@ -20,8 +20,9 @@ from doe import (
     fit_doe_model,
     optimize_responses,
 )
-from doe.conclusions import CAREFUL, RELIABLE
+from doe.conclusions import CAREFUL, RELIABLE, misses_an_effect
 from doe.designs import code_physical
+from doe.formatting import useful_digits
 from doe.interactions import CLEAR
 from doe.modeling import _term_p_values
 from doe.plots import (
@@ -148,6 +149,7 @@ class Analysis:
         return plain(
             {
                 "response": response,
+                "digits": self.digits(response),
                 "summary": {
                     "confidence": conclusion.confidence,
                     "reasons": conclusion.confidence_reasons,
@@ -350,13 +352,16 @@ class Analysis:
         frame = pd.DataFrame([self._clean_settings(settings)])
         answers = []
         for response in self.study["responses"]:
-            row = self.models[response["name"]].predict_physical(frame, ALPHA, future_n).iloc[0]
+            name = response["name"]
+            row = self.models[name].predict_physical(frame, ALPHA, future_n).iloc[0]
             low, high = float(row["obs_ci_lower"]), float(row["obs_ci_upper"])
             answers.append(
                 plain(
                     {
-                        "response": response["name"],
+                        "response": name,
                         "unit": response["unit"],
+                        "digits": self.digits(name),
+                        "doubt": self.doubt(name),
                         "mean": float(row["mean"]),
                         "low": low,
                         "high": high,
@@ -425,6 +430,22 @@ class Analysis:
             "trusted": all(self._trusted(name) for name in self.models),
         }
         return self._best
+
+    def digits(self, response: str) -> int:
+        """Décimales utiles pour cette mesure."""
+        return useful_digits(self.table[response])
+
+    def doubt(self, response: str) -> str:
+        """Pourquoi l'écart réel peut dépasser l'intervalle affiché, qui suppose que le modèle est juste."""
+        result = self.models[response]
+        if not self._trusted(response):
+            predicted = result.fit_statistics.get("R2_predit", np.nan)
+            if np.isfinite(predicted):
+                return "Le modèle prévoit mal un essai nouveau. L'écart réel peut être bien plus grand."
+            return "Ces essais ne permettent pas de vérifier si le modèle sait prévoir."
+        if misses_an_effect(result):
+            return "Le modèle ne suit pas assez bien les mesures. L'écart réel peut être plus grand que prévu ici."
+        return ""
 
     def _trusted(self, response: str) -> bool:
         predicted = self.models[response].fit_statistics.get("R2_predit", np.nan)

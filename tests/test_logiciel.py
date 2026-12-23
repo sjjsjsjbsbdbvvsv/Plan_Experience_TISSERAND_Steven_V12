@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import base64
+import dataclasses
 import http.client
 import json
+import re
 
 import pytest
 
 from logiciel import cours
-from logiciel.etude import Library, UserError, safe_name
+from logiciel.dossier import write_story
+from logiciel.etude import Library, UserError, advice_for, safe_name
 from logiciel.serveur import Session, start
 
 
@@ -61,7 +64,7 @@ def test_every_lesson_is_filled_in(measured):
     for step in cours.STEPS:
         for response in ("Écart de forme", "Masse"):
             text = json.dumps(measured.do_lesson(step, response), ensure_ascii=False)
-            assert "nan" not in text and "None" not in text
+            assert not re.search(r"\bnan\b|\bNone\b", text)
             assert not [part for part in text.split('"') if "{" in part and "}" in part and " " in part.strip("{}[], :")]
 
 
@@ -200,4 +203,96 @@ def test_hard_factor_tells_when_to_reset(session):
     assert None not in plots and len(set(plots)) > 2
     fill(session, lambda i, s: s["Pression"] + plots[i] % 2 + 0.3 * (i % 3))
     assert session.do_results()["anova"]["split_plot"]
+    session.do_export("pdf")
+
+
+def _story(session):
+    return write_story(session.study, session._analyse())
+
+
+def test_report_tells_the_whole_study(measured):
+    story = _story(measured)
+    assert [chapter.id for chapter in story.opening] == ["contexte", "reglages", "plan", "essais"]
+    assert [chapter.id for chapter in story.closing] == ["conclusion", "suite"]
+    # Le récit doit pouvoir être confié tel quel à un autre rédacteur.
+    text = json.dumps(dataclasses.asdict(story), ensure_ascii=False)
+    for wanted in ("Polypropylène", "De 25 à 45", "Box-Behnken, 15 essais", "0,35", "essai 4", "Réduire l'écart"):
+        assert wanted in text
+    assert not re.search(r"\bnan\b|\bNone\b", text)
+    assert "Il reste à le confirmer" in story.summary.lead
+
+
+def test_context_answers_are_kept_and_change_no_result(measured):
+    before = measured._analyse()
+    study = measured.do_context({"incidents": " Arrêt  <2 h>\n\n reprise ", "reason": "", "inconnu": "x"})["study"]
+    assert study["context"] == {"incidents": "Arrêt <2 h>\nreprise"}
+    assert measured._analyse() is before
+    assert Library(measured.library.folder).load(measured.file)["context"] == study["context"]
+    answers = {item["id"]: item["answer"] for item in measured.do_questions()["questions"]}
+    assert answers["incidents"].startswith("Arrêt") and answers["reason"] == ""
+    assert "reprise" in json.dumps(dataclasses.asdict(_story(measured)), ensure_ascii=False)
+    assert measured.do_undo()["study"]["context"]["material"].startswith("Polypropylène")
+    with pytest.raises(UserError, match="trop longue"):
+        measured.do_context({"reason": "a" * 1001})
+    measured.do_export("pdf")
+
+
+def test_verdict_follows_limits_and_confirmation(measured):
+    def limits(form, weight):
+        shapes = [{**item, "limit": value} for item, value in zip(measured.study["responses"], (form, weight))]
+        measured.do_describe({"responses": shapes})
+
+    def confirm(gap):
+        measured.do_confirm({item["response"]: [item["mean"] + gap] * 3 for item in measured.do_best()["predictions"]})
+
+    limits(0.7, 118)
+    assert _story(measured).summary.lead.startswith("Un réglage tient les limites")
+    confirm(0)
+    story = _story(measured)
+    assert "l'ont vérifié" in story.summary.lead and story.closing[1].bullets == ["Le réglage conseillé peut être appliqué."]
+    confirm(5)
+    story = _story(measured)
+    assert "s'écartent" in story.summary.lead and "Cherchez pourquoi" in story.closing[1].bullets[0]
+    limits(0.01, 130)
+    assert _story(measured).summary.lead.startswith("Aucun réglage ne tient")
+
+
+def test_study_without_effect_gives_no_advice(session):
+    session.do_new()
+    describe(session)
+    session.do_choose(0)
+    noise = [10.2, 9.7, 10.1, 9.9, 10.3, 9.8, 10.0, 10.1, 9.6]
+    fill(session, lambda i, s: noise[i % 9])
+    assert "ne démontre l'effet d'aucun réglage" in _story(session).summary.lead
+    session.do_export("pdf")
+
+
+def test_impossible_plan_is_explained_and_never_breaks_the_report(session, measured):
+    kept = measured.do_describe({"needs": {"goal": "robustesse", "maximum_runs": 20}})
+    assert kept["study"]["runs"]
+    hard = [{**measured.study["factors"][0], "hard": True}, *measured.study["factors"][1:]]
+    with pytest.raises(UserError, match="difficile à changer"):
+        advice_for({**measured.study, "factors": hard})
+    study = {**measured.study, "factors": hard}
+    assert write_story(study, measured._analyse()).opening[2].bullets == []
+
+
+def test_a_plan_too_small_to_analyse_is_never_offered(session):
+    session.do_new()
+    describe(session, factors=[{"name": "A", "kind": "categorical", "levels": "X, Y, Z"}], needs={"goal": "comprendre", "simulation": True})
+    with pytest.raises(UserError, match="n'apporte rien"):
+        session.do_advice()
+
+
+def test_simulation_with_one_number_never_repeats_a_run(session):
+    session.do_new()
+    one = [{"name": "Épaisseur", "kind": "quantitative", "low": 10, "high": 20}]
+    describe(session, factors=one, needs={"goal": "regler", "simulation": True})
+    session.do_choose(0)
+    values = sorted(run["settings"][0] for run in session.study["runs"])
+    assert values == [10, 12.5, 15, 17.5, 20]
+    fill(session, lambda i, settings: 20 - (settings["Épaisseur"] - 16) ** 2)
+    assert session.do_best()["settings"]["Épaisseur"] == pytest.approx(16, abs=0.2)
+    # Le modèle est exact : ses arrondis de calcul ne sont pas des essais inhabituels.
+    assert not next(iter(session._analyse().diagnostics.values())).influence["Alerte_globale"].any()
     session.do_export("pdf")

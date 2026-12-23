@@ -495,11 +495,16 @@ def _doubts(
         reasons.append("Ces essais ne permettent pas de vérifier si le modèle sait prévoir.")
     if _is_curved(result):
         reasons.append("La réponse est courbe entre les extrêmes : le modèle se trompe au milieu des plages.")
-    table = result.lack_of_fit
-    lack = table.loc[table["Source"] == "Manque d'ajustement", "p"].dropna()
-    if not lack.empty and lack.iloc[0] <= result.config.alpha:
+    if misses_an_effect(result):
         reasons.append("Il manque un effet dans le modèle : il ne suit pas assez bien les mesures.")
     return reasons, False
+
+
+def misses_an_effect(result: DOEModelResult) -> bool:
+    """Le manque d'ajustement est démontré : le modèle s'écarte des mesures plus que leur dispersion."""
+    table = result.lack_of_fit
+    lack = table.loc[table["Source"] == "Manque d'ajustement", "p"].dropna()
+    return bool(not lack.empty and lack.iloc[0] <= result.config.alpha)
 
 
 def _far_from_model(result: DOEModelResult, diagnostic: DiagnosticResult) -> list[str]:

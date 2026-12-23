@@ -100,7 +100,10 @@ def blank_study() -> dict[str, Any]:
         "format": FORMAT,
         "name": "",
         "purpose": "",
+        "context": {},
         "source": None,
+        # Cas d'usage choisi au départ : d'où viennent les plages proposées, et leurs limites.
+        "case": None,
         "factors": [blank_factor(), blank_factor()],
         "responses": [blank_response()],
         "needs": {
@@ -442,6 +445,34 @@ def example_study(measured: bool) -> dict[str, Any]:
     for order, run in enumerate(sorted(study["runs"], key=lambda item: item["std"]), start=1):
         run["std"] = order
     study["plan"]["metadata"]["randomized"] = True
+    return study
+
+
+def use_cases() -> list[dict[str, Any]]:
+    """Cas d'usage tirés d'études publiées."""
+    return json.loads((EXAMPLES / "cas_usage.json").read_text(encoding="utf-8"))
+
+
+def case_study(identifier: str) -> dict[str, Any]:
+    """Étude à compléter, remplie avec les réglages et les mesures du cas d'usage."""
+    case = next((item for item in use_cases() if item["id"] == identifier), None)
+    if case is None:
+        raise UserError("Ce cas d'usage n'existe pas.")
+    study = blank_study()
+    study["name"] = f"{case['domain']} : {case['title'][0].lower()}{case['title'][1:]}"
+    study["case"] = {key: case[key] for key in ("domain", "caution", "source", "url")}
+    study["needs"] |= {key: case[key] for key in ("goal", "maximum_runs", "extremes_risky") if key in case}
+    study["factors"] = []
+    for name, unit, *values in case["factors"]:
+        factor = {**blank_factor(), "name": name, "unit": unit}
+        if len(values) == 1:
+            factor |= {"kind": "categorical", "levels": values[0]}
+        else:
+            factor |= {"low": values[0], "high": values[1]}
+        study["factors"].append(factor)
+    study["responses"] = [
+        {**blank_response(), "name": name, "unit": unit, "goal": goal} for name, unit, goal in case["responses"]
+    ]
     return study
 
 

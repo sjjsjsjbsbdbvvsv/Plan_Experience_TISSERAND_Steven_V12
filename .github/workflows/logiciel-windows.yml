@@ -44,9 +44,38 @@ jobs:
           path: dist/Installer-*.exe
           if-no-files-found: error
 
+  precedent:
+    # La version livrée avant celle-ci, pour vérifier que la nouvelle la remplace.
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: c2e5f76ac523038909ead083b47741b5c642227d
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: installateur/requirements.txt
+      - run: pip install -r installateur/requirements.txt
+      - run: pyinstaller --noconfirm --log-level WARN installateur/plan_experience.spec
+      - shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup --no-progress -y }
+          & $iscc /Qp "/DVersion=13.0.0" installateur\plan_experience.iss
+          if ($LASTEXITCODE) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: precedent
+          path: dist/Installer-*.exe
+          if-no-files-found: error
+
   essai:
     # Une machine neuve, sans Python installé par nous pour le logiciel : comme chez l'utilisateur.
-    needs: installateur
+    needs: [installateur, precedent]
     runs-on: windows-latest
     timeout-minutes: 30
     env:
@@ -57,6 +86,19 @@ jobs:
         with:
           name: installateur
           path: recu
+      - uses: actions/download-artifact@v4
+        with:
+          name: precedent
+          path: precedent
+      - name: Installer la version précédente, avec une étude déjà faite
+        shell: pwsh
+        run: |
+          $file = Get-Item precedent\Installer-*.exe
+          $p = Start-Process $file -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/TASKS=bureau','/CURRENTUSER' -PassThru -Wait
+          if ($p.ExitCode) { throw "La version précédente ne s'installe pas" }
+          $studies = "$([Environment]::GetFolderPath('MyDocuments'))\Plan d'Expérience\Études"
+          New-Item -ItemType Directory -Force $studies | Out-Null
+          Copy-Item tests\etude_13.0.0.etude.json "$studies\Étude de la version 13.0.0.etude.json"
       - name: Installer sans droits d'administrateur demandés
         shell: pwsh
         run: |
@@ -106,6 +148,11 @@ jobs:
             if (-not $second.WaitForExit(30000)) { $failed += "deux copies ouvertes"; $second.Kill() }
             python tests/parcours/etude_complete.py captures --fenetre http://127.0.0.1:9222 --documents "$documents"
             if ($LASTEXITCODE) { $failed += "étude complète" }
+            $version = (Get-Item $env:APP).VersionInfo.ProductVersion
+            "Version du programme : $version"
+            $entries = @(Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\* | Where-Object { $_.DisplayName -like "Plan d'Exp*" })
+            $entries | Select-Object DisplayName, DisplayVersion
+            if ($entries.Count -ne 1) { $failed += "deux versions installées" }
             Photo "bureau-fin"
           }
           [void]$p.CloseMainWindow()

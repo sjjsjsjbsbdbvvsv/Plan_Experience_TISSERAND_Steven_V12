@@ -31,6 +31,9 @@ from .splitplot import split_plot_design, split_plot_detectable, split_plot_repe
 
 Goal = Literal["comprendre", "regler", "robustesse", "formule"]
 
+# En dessous, le modèle ne peut pas être calculé.
+SMALLEST_ANALYSIS = 4
+
 GOAL_QUESTIONS: dict[str, str] = {
     "comprendre": "Savoir quels réglages comptent vraiment",
     "regler": "Trouver le meilleur réglage",
@@ -212,6 +215,7 @@ def _optimal_candidate(
             config=config,
             constraints=needs.constraints,
             forbidden=needs.forbidden,
+            repeats=not needs.simulation,
         )
 
     return _Candidate(
@@ -560,7 +564,20 @@ def advise_plan(factors: list[FactorSpec], needs: StudyNeeds | None = None) -> P
             candidates = _several_level_candidates(factors, needs)
 
     budget = needs.maximum_runs or float("inf")
-    options = [option for c in candidates if (option := _make(c, factors, needs, budget)) is not None]
+    made = [option for c in candidates if (option := _make(c, factors, needs, budget)) is not None]
+    names = [factor.name for factor in factors]
+    options = [
+        option
+        for option in made
+        # Un calcul relancé donne le même résultat : seuls comptent les réglages différents.
+        if len(option.design.design[names].drop_duplicates() if needs.simulation else option.design.design)
+        >= SMALLEST_ANALYSIS
+    ]
+    if made and not options:
+        raise ValueError(
+            "Avec si peu de possibilités, un plan d'expérience n'apporte rien : calculez-les toutes et "
+            "comparez-les directement. Ajoutez un réglage pour construire un plan."
+        )
     if not options:
         raise ValueError(
             "Aucun plan ne convient à ces facteurs. Réduisez le nombre de facteurs ou de niveaux."

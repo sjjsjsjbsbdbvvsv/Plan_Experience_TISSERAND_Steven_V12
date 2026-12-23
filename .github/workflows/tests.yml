@@ -18,3 +18,20 @@ jobs:
       - run: python -m pip install --upgrade pip
       - run: pip install -r requirements.txt
       - run: python -m pytest -q
+
+  # Chaque sorte de plan, de la description au rapport : 612 études simulées, en douze parts.
+  campagne:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt pymupdf
+      - run: python tests/parcours/campagne.py --part ${{ matrix.part }}/12 --rapport 2
+        env:
+          OPENBLAS_NUM_THREADS: "1"

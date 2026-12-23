@@ -14,6 +14,7 @@ from doe import ResponseGoal
 from doe.reporting import build_pdf_report
 from doe.storage import OBSERVATION_COLUMN
 
+from .dossier import write_story
 from .resultats import has_limit
 
 NAVY, ORANGE, SOFT, LINE = "13204A", "FF7A1A", "F2F6FD", "D3DCEC"
@@ -80,16 +81,12 @@ def excel_file(study: dict[str, Any]) -> bytes:
 
 
 def pdf_file(study: dict[str, Any], analysis: Any) -> bytes:
-    """Rapport illustré, de l'ANOVA à la prédiction."""
+    """Rapport complet : le contexte, le plan, les essais, l'analyse et la conclusion."""
     best = analysis.best()
     row = dict(best["settings"])
     row |= {f"Prediction_{item['response']}": item["mean"] for item in best["predictions"]}
     kept = study.get("confirmation") or {}
-    notes = []
-    if study["source"]:
-        notes.append(f"Mesures publiées : {study['source']['text']}. {study['source']['url']}")
-    if not best["reachable"]:
-        notes.insert(0, "Aucun réglage essayé ne tient toutes les limites : celui-ci s'en approche le plus.")
+    story = write_story(study, analysis)
     names = [item["name"] for item in [*study["factors"], *study["responses"]]]
     table = analysis.table.rename(columns={"RunOrder": "Essai"})
     notes_column = [OBSERVATION_COLUMN] if table[OBSERVATION_COLUMN].astype(str).str.strip().any() else []
@@ -99,12 +96,14 @@ def pdf_file(study: dict[str, Any], analysis: Any) -> bytes:
         models=analysis.models,
         diagnostics=analysis.diagnostics,
         design_metadata={**study["plan"]["metadata"], "name": study["plan"]["title"]},
-        recommendations=notes,
         optimization=pd.DataFrame([row]),
         confirmation=analysis.confirmations(kept),
         conclusions=analysis.conclusions,
         goals=[_shown_goal(item) for item in study["responses"] if has_limit(item)],
         units={item["name"]: item["unit"] for item in study["responses"]},
+        summary=story.summary,
+        opening=story.opening,
+        closing=story.closing,
     )
 
 

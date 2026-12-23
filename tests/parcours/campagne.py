@@ -1,6 +1,7 @@
 """Campagne de robustesse : chaque sorte de plan, de la description au rapport, avec des mesures difficiles.
 
-Usage : python tests/parcours/campagne.py [--rapport 1 sur N] [--processus N]
+Usage : python tests/parcours/campagne.py [--rapport N] [--processus N] [--part n/N]
+Demande aussi pymupdf, pour relire les rapports.
 Chaque étude passe par les mêmes actions que les écrans. Une seule erreur fait échouer la campagne.
 """
 
@@ -19,6 +20,7 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
+import pymupdf
 
 sys.path.insert(0, str(Path(__file__).parents[2]))
 
@@ -86,10 +88,9 @@ def measures(study: dict, kind: str, simulation: bool, random: np.random.Generat
 def check_text(value, where: str) -> None:
     text = json.dumps(value, ensure_ascii=False, allow_nan=False)
     text = re.sub(r'"bdata": "[^"]*"', "", text)
-    for bad in ("nan", "None", "NaN", "inf ", "Traceback", "X1:X2"):
-        if bad in text.replace("finan", ""):
-            place = text.index(bad)
-            raise AssertionError(f"{where} : « {bad} » dans …{text[max(0, place - 80) : place + 40]}…")
+    if found := re.search(r"\b(nan|None|NaN|inf|Traceback|X1:X2)\b", text):
+        place = found.start()
+        raise AssertionError(f"{where} : « {found[0]} » dans …{text[max(0, place - 80) : place + 40]}…")
 
 
 def one_study(job: tuple) -> tuple[tuple, int, str]:
@@ -148,7 +149,10 @@ def one_study(job: tuple) -> tuple[tuple, int, str]:
                 check_text(session.do_confirm({name: [mean, None, mean] for name, mean in expected.items()}), where)
                 if with_report:
                     where = f"{title}, rapport"
+                    session.do_context({item["id"]: f"Réponse {item['id']}" for item in session.do_questions()["questions"][number % 2 :: 2]})
                     session.do_export("pdf")
+                    pages = pymupdf.open(next(Path(folder).glob("*.pdf")))
+                    check_text(" ".join(page.get_text() for page in pages), where)
                     session.do_export("excel")
                     file = next(Path(folder).glob("*.xlsx"))
                     where = f"{title}, réimport"

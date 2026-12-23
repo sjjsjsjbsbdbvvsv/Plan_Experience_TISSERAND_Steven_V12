@@ -211,6 +211,10 @@ def compute_diagnostics(result: DOEModelResult, alpha: float = 0.05) -> Diagnost
 
     # Un essai que le modèle suit forcément n'a pas de résidu : 0 divisé par 0 ne veut rien dire.
     standardized[leverage > 1 - 1e-8] = np.nan
+    # Un modèle exact, fréquent en simulation, ne laisse que des arrondis de calcul.
+    if np.max(np.abs(residuals)) <= 1e-9 * np.ptp(np.asarray(model.model.endog, dtype=float)):
+        for column in (standardized, studentized, cooks, dffits):
+            column[:] = np.nan
 
     influence_table = pd.DataFrame(
         {

@@ -32,9 +32,13 @@ main:focus{outline:0}
 #nav button{display:flex;align-items:center;gap:12px;width:100%;border:0;background:none;color:var(--onnavy);text-align:left;padding:10px;font-size:17px}
 #nav button:hover:not(:disabled,[aria-current]){background:#ffffff1a}
 #nav button[aria-current]{background:#fff;color:var(--navy)}
-#nav i{flex:none;width:28px;height:28px;border-radius:50%;border:2px solid var(--pale);display:grid;place-items:center;font:700 14px/1 Barlow}
-#nav .done i{background:var(--pale);color:var(--navy)}
-#nav [aria-current] i{background:var(--or);border-color:var(--or);color:var(--ink)}
+#nav i{flex:none;position:relative;width:28px;height:28px;display:grid;place-items:center;font-style:normal}
+#nav i svg{width:26px;height:26px}
+#nav i u{position:absolute;right:-6px;bottom:-5px;width:17px;height:17px;border-radius:50%;background:var(--pale);color:var(--navy);font:700 11px/17px Barlow;text-align:center;text-decoration:none}
+#nav [aria-current] i{color:var(--blue)}
+.cases{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px}
+.cases button{display:grid;gap:4px;align-content:start;text-align:left;font-weight:400;padding:14px 16px}
+.cases b{font:600 19px/1.2 var(--cond)}.cases .mark{margin-top:4px;font-size:14px}
 #nav footer{margin-top:auto;font-size:13px;color:var(--onnavy);padding:12px 6px 0}
 
 #body{display:grid;grid-template-rows:auto minmax(0,1fr);min-width:0;height:100vh}
@@ -59,6 +63,7 @@ main:focus{outline:0}
 
 label,.lab{display:grid;gap:5px;font-weight:500;font-size:15px;align-content:start}
 input,select{height:46px;border:1px solid var(--field);border-radius:8px;padding:0 12px;width:100%;background:#fff;font-size:17px;font-weight:400}
+textarea{border:1px solid var(--field);border-radius:8px;padding:10px 12px;width:100%;background:#fff;font-size:17px;font-weight:400;line-height:1.4;resize:vertical;min-height:72px}
 input[type=checkbox],input[type=radio]{width:20px;height:20px;accent-color:var(--blue);margin:0;flex:none}
 .check{display:flex;gap:10px;align-items:center;min-height:44px;font-size:16px}
 .bad{border-color:var(--ko);box-shadow:0 0 0 1px var(--ko)}
@@ -104,7 +109,7 @@ tbody tr:hover{background:var(--sky)}tr.on td{background:var(--wab)}
 
 .conf{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 14px;border-radius:12px;padding:16px 18px}
 .conf i,.mark i{font-style:normal;width:28px;height:28px;border-radius:50%;display:grid;place-items:center;color:#fff;font-weight:700;flex:none}
-.conf b{font-size:18px}.conf p{color:var(--ink)}
+.conf b{font-size:18px}.conf p{color:var(--ink)}.conf button{margin-top:10px}
 .g{background:var(--okb);color:var(--ok)}.g i{background:var(--ok)}
 .o{background:var(--wab);color:var(--wa)}.o i{background:var(--wa)}
 .r{background:var(--kob);color:var(--ko)}.r i{background:var(--ko)}
@@ -141,7 +146,6 @@ input[type=range]::-webkit-slider-thumb{appearance:none;width:28px;height:28px;m
 .legend{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:15px}.legend i{display:inline-block;width:16px;height:16px;border-radius:3px;margin-right:7px;vertical-align:-3px}
 .cours{max-width:76ch;display:grid;gap:18px;font-size:17px;line-height:1.6}
 .cours+.cours{border-top:1px solid var(--line);padding-top:26px}.cours .key{font:600 23px/1.3 var(--cond)}
-#nav i svg{width:16px;height:16px}
 .cours h3{font-size:21px;margin-bottom:2px}
 .cours .chez{background:var(--sky);border-radius:12px;padding:16px 18px}
 .cours dl{margin:0;display:grid;grid-template-columns:max-content minmax(0,1fr);gap:8px 18px}.cours dt{font-weight:700}.cours dd{margin:0}
@@ -152,6 +156,6 @@ dialog{border:0;border-radius:16px;padding:28px;max-width:560px;color:var(--ink)
 dialog form{display:grid;gap:18px}
 .wait{display:inline-block;width:22px;height:22px;border:3px solid var(--sky2);border-top-color:var(--blue);border-radius:50%;animation:t .8s linear infinite}@keyframes t{to{transform:rotate(1turn)}}
 @media(max-width:1280px){.steps{padding:0 16px}.steps button{font-size:15px;gap:5px;padding:12px 3px}}
-@media(max-width:1050px){body{grid-template-columns:76px minmax(0,1fr)}#nav span,#nav footer,.brand span{display:none}.two,.map{grid-template-columns:minmax(0,1fr)}.hero{grid-template-columns:1fr}.hero svg{display:none}.item,.item.rep{grid-template-columns:repeat(2,minmax(0,1fr))}.steps button:hover:not(:disabled){border-color:transparent transparent var(--line)}.steps button[aria-current]:hover{border-bottom-color:var(--or)}
+@media(max-width:1050px){body{grid-template-columns:104px minmax(0,1fr)}#nav{padding:12px 6px}#nav button{flex-direction:column;gap:3px;padding:8px 2px;font-size:14px;text-align:center}#nav .brand{justify-content:center;padding:0 0 10px}#nav footer,.brand span{display:none}.two,.map{grid-template-columns:minmax(0,1fr)}.hero{grid-template-columns:1fr}.hero svg{display:none}.item,.item.rep{grid-template-columns:repeat(2,minmax(0,1fr))}.steps button:hover:not(:disabled){border-color:transparent transparent var(--line)}.steps button[aria-current]:hover{border-bottom-color:var(--or)}
 .steps button{white-space:nowrap;font-size:14px;flex-direction:column;gap:0}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}

@@ -1,5 +1,24 @@
 # Historique des évolutions
 
+## V13.1.0 : prévisions à confirmer et cas d'usage
+
+- Nouvelle étape « Confirmer », entre les résultats et le rapport. Elle compare trois pièces à la prévision et dit clairement si le réglage est confirmé.
+- Quand le modèle ne suit pas assez bien les mesures, ou prévoit mal, chaque prévision est marquée « À confirmer » et l'écran dit pourquoi. Le rapport aussi.
+- Sept cas d'usage sur l'accueil, tirés d'études publiées, avec leur source et leurs limites.
+- Chaque étape du menu a son nom et son icône, même dans une petite fenêtre.
+- Les valeurs prévues sont arrondies à la précision des mesures.
+- Une étude de la version 13.0.0 s'ouvre sans rien perdre.
+- Rapport PDF complet : contexte, réglages, choix du plan et sa raison, déroulement des essais, analyse, conclusion et suite à donner. Huit questions facultatives recueillent ce que le logiciel ne peut pas deviner.
+- Taguchi L18 n'oublie plus un choix quand le premier réglage en a trois.
+- Une simulation à un seul réglage chiffré reçoit cinq valeurs différentes, au lieu de calculs répétés. Un plan trop petit pour être analysé n'est plus proposé.
+- Un plan sur mesure ne demande plus deux fois le même calcul dans une simulation.
+- Facultatif : pour chaque mesure, l'écart à partir duquel un effet compte. Les conclusions et le rapport distinguent alors « démontré » et « assez grand pour vous ».
+- Le Détail de l'ANOVA explique pourquoi Minitab retient parfois plus d'effets.
+- « Essai impossible ou raté » : l'étude continue sans cet essai, au lieu de rester bloquée.
+- Conclusions plus prudentes : une piste non démontrée est dite comme telle, une mesure douteuse est jugée en refaisant l'analyse sans elle, et la confiance est refusée quand trop peu d'essais restent pour trancher.
+- Une demande sans plan possible affiche sa raison, au lieu d'une erreur générale.
+- Un modèle exact ne signale plus ses arrondis de calcul comme des essais inhabituels.
+
 ## V13.0.0 : logiciel Windows
 
 - Nouveau logiciel dans `logiciel/`, avec son installateur : il s'ouvre dans sa propre fenêtre, sans Internet ni Python à installer.

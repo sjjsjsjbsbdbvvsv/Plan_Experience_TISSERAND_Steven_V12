@@ -11,12 +11,18 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
+CASES = json.loads((Path(__file__).parents[2] / "logiciel" / "exemples" / "cas_usage.json").read_text(encoding="utf-8"))
 PUBLISHED = json.loads(
     (Path(__file__).parents[2] / "logiciel" / "exemples" / "protege_tibia.json").read_text(encoding="utf-8")
 )
 # Valeurs imprimées dans l'article : R², R² ajusté, R² prédit, puis p des interactions et des courbures.
 ARTICLE = {
     "Écart de forme": ["99,4 %", "98,2 %", "89,8 %"],
+}
+
+CONTEXT = {
+    "reason": "Trop de pièces refusées depuis le changement de moule",
+    "incidents": "Arrêt de 2 heures après l'essai 8\nReprise sans dérive visible",
 }
 
 
@@ -129,7 +135,7 @@ class Course:
             ("interactions", ["Interaction nette", "Pression de maintien et Temps de refroidissement interagissent"]),
             ("surfaces", ["Où est la bonne zone", "Écart de forme selon"]),
             ("reglage", ["Le réglage conseillé", "43,8", "60"]),
-            ("prediction", ["Que donnera un autre réglage", "Confirmer le réglage conseillé"]),
+            ("prediction", ["Que donnera un autre réglage", "confirmer ce réglage"]),
         ]
         for index, (name, wanted) in enumerate(steps):
             page.locator(f'.steps [data-step="{index}"]').click()
@@ -147,17 +153,23 @@ class Course:
         page.locator('[data-chart="surface"]').click()
         page.locator("#map canvas").first.wait_for()
         self.picture("surface-3d")
-        page.locator('.steps [data-step="6"]').click()
+        page.locator('.steps [data-step="5"]').click()
+        self.expect("À ne pas appliquer sans vérifier", "À confirmer")
+        page.locator('#main .conf [data-go="confirmer"]').click()
+        self.expect("Confirmez avant de décider", "Attendu autour de")
+        self.picture("a-confirmer")
         for piece, (gap, mass) in enumerate([(0.5, 119.1), (0.54, 119.3), (0.52, 119.2)]):
             page.locator(f'[data-c="0.{piece}"]').fill(french(gap))
             page.locator(f'[data-c="1.{piece}"]').fill(french(mass))
         page.locator("#confirm").click()
-        self.expect("✓ Confirmé")
+        self.expect("Le réglage est confirmé", "✓ Confirmé")
         self.picture("confirmation")
 
     def report(self, documents: Path | None) -> None:
         page = self.page
         page.locator('#nav [data-go="rapport"]').click()
+        for question, answer in CONTEXT.items():
+            page.locator(f'[data-ctx="{question}"]').fill(answer)
         page.locator('[data-export="pdf"]').click()
         page.locator("#done button").first.wait_for(timeout=60000)
         self.expect("Rapport Protège-tibia au complet.pdf")
@@ -171,11 +183,16 @@ class Course:
         page.locator('#nav [data-go="accueil"]').click()
         self.expect("Protège-tibia au complet", "15 essais sur 15")
         self.picture("accueil")
+        page.locator("#main [data-open]", has_text="Protège-tibia au complet").first.click()
+        page.locator('#nav [data-go="rapport"]').click()
+        for question, answer in CONTEXT.items():
+            assert page.locator(f'[data-ctx="{question}"]').input_value() == answer, f"Réponse perdue : {question}"
 
     def failed_run(self) -> None:
         """Une pièce ratée après coup : on continue sans elle, puis on annule."""
         page = self.page
-        page.locator("[data-open]").first.click()
+        page.locator('#nav [data-go="accueil"]').click()
+        page.locator("#main [data-open]", has_text="Protège-tibia au complet").first.click()
         self.expect("Quels effets sont prouvés")
         page.locator('#nav [data-go="essais"]').click()
         self.expect("Essai 1 sur 15")
@@ -191,6 +208,26 @@ class Course:
         page.locator("#undo").click()
         page.locator('#nav [data-go="essais"]').click()
         self.expect("Tous les essais sont mesurés")
+
+    def use_case(self) -> None:
+        """Partir d'un cas d'usage, et retrouver une étude de la version précédente quand elle est là."""
+        page = self.page
+        page.locator('#nav [data-go="accueil"]').click()
+        self.expect("Partir d'un cas d'usage", "Réglages peu vérifiés")
+        assert page.locator(".cases button").count() == len(CASES)
+        page.locator('[data-new="cas:injection"]').click()
+        self.expect("Plages à adapter avant de commencer", "Roslan")
+        self.picture("cas-usage")
+        page.locator("#toplan").click()
+        self.expect("Quel plan vous faut-il", "Conseillé")
+        page.locator('#nav [data-go="accueil"]').click()
+        old = page.locator("#main [data-open]", has_text="Étude de la version 13.0.0")
+        if old.count():
+            old.click()
+            self.expect("Quels effets sont prouvés", "494,5")
+            page.locator('#nav [data-go="confirmer"]').click()
+            self.expect("Le réglage est confirmé")
+            print("étude de la version 13.0.0 retrouvée", flush=True)
 
 
 def main() -> int:
@@ -221,7 +258,9 @@ def main() -> int:
             course.report(options.documents)
             print("réussi : report", flush=True)
             course.failed_run()
-            print("réussi : failed_run")
+            print("réussi : failed_run", flush=True)
+            course.use_case()
+            print("réussi : use_case")
         except BaseException:
             course.picture("ECHEC")
             print("Messages de la page :", course.errors)

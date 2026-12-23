@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 
 from . import VERSION, cours
 from . import etude as study_tools
+from .dossier import clean_answers, questions
 from .etude import Library, UserError
 from .export import excel_file, pdf_file
 from .resultats import Analysis
@@ -93,6 +94,10 @@ class Session:
         return {
             "version": VERSION,
             "studies": self.library.listing(),
+            "cases": [
+                {**{key: case[key] for key in ("id", "domain", "title", "checked")}, "factors": len(case["factors"])}
+                for case in study_tools.use_cases()
+            ],
             "folder": str(self.library.folder),
             "current": self.file,
         }
@@ -106,6 +111,9 @@ class Session:
             title = "Nouvelle étude"
         elif kind in {"example", "example_blank"}:
             study = study_tools.example_study(measured=kind == "example")
+            title = study["name"]
+        elif kind.startswith("cas:"):
+            study = study_tools.case_study(kind.removeprefix("cas:"))
             title = study["name"]
         else:
             raise UserError("Ce modèle d'étude n'existe pas.")
@@ -290,14 +298,34 @@ class Session:
         analysis = self._analyse()
         checks = analysis.confirm(analysis.best()["settings"], values)
         study = copy.deepcopy(self._current())
-        study["confirmation"] = {
+        kept = {
             name: [study_tools.number(value, name, False) for value in items]
             for name, items in values.items()
             if name in analysis.models
         }
+        study["confirmation"] = kept if any(value is not None for items in kept.values() for value in items) else None
         if study != self.study:
             self._change(study)
         return {"checks": checks, "undo": len(self.past)}
+
+    def do_questions(self) -> dict[str, Any]:
+        """Questions de contexte pour le rapport, avec les réponses déjà données."""
+        study = self._current()
+        return {
+            "questions": [
+                {
+                    "id": item.id,
+                    "text": item.text,
+                    "example": item.example,
+                    "answer": study["context"].get(item.id, ""),
+                }
+                for item in questions(study)
+            ]
+        }
+
+    def do_context(self, answers: dict[str, Any]) -> dict[str, Any]:
+        """Enregistre les réponses. Elles ne changent ni le plan ni les calculs."""
+        return self._change({**self._current(), "context": clean_answers(answers)})
 
     def do_export(self, kind: str) -> dict[str, Any]:
         study = self._current()

@@ -1,6 +1,14 @@
 {
   "name": "Protège-tibia injecté",
   "purpose": "Réduire l'écart de forme et garder une pièce pleine",
+  "context": {
+    "author": "Hoang, Pham et Tran, trois instituts de Hanoï (Vietnam)",
+    "reason": "Cette plaque de protège-tibia est courbe. Ses cotes et sa masse dépendent beaucoup des réglages de la presse, et améliorer l'une peut dégrader l'autre.",
+    "equipment": "Presse à injecter à vis, fermeture à 500 tonnes. Moule en acier à une empreinte, avec refroidissement interne.",
+    "material": "Polypropylène avec environ 0,6 % de colorant noir, séché à 80 °C.",
+    "measurement": "Écart de forme : moyenne des écarts au plan, relevés en trois points. Masse : balance au centième de gramme, moyenne de trois pièces par essai.",
+    "fixed": "Temps de maintien de 5 s, contre-pression de 8 bar, vitesse d'injection et rotation de la vis."
+  },
   "source": {
     "text": "Hoang, Pham et Tran, Scientific Reports, 2026, licence CC BY",
     "url": "https://doi.org/10.1038/s41598-026-58677-7"

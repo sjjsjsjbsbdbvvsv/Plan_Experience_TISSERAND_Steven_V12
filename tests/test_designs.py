@@ -2,6 +2,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from doe.advisor import StudyNeeds, advise_plan
 from doe.designs import (
     FactorSpec,
     box_behnken_design,
@@ -84,3 +85,32 @@ def test_full_factorial_accepts_custom_quantitative_levels():
     design = full_factorial(factors, randomize=False)
     assert len(design.design) == 6
     assert set(design.design["Température"]) == {30, 40, 50}
+
+
+@pytest.mark.parametrize("levels", [[3], [3, 2], [3] * 7, [3] * 7 + [2]])
+def test_taguchi_l18_never_drops_a_level(levels):
+    specs = [
+        FactorSpec(f"F{i}", kind="categorical", low="a", high="abc"[n - 1], levels=list("abc"[:n]))
+        for i, n in enumerate(levels)
+    ]
+    design = taguchi_design(specs, "L18").design
+    for item in specs:
+        assert set(design[item.name]) == set(item.levels)
+
+
+def test_taguchi_l18_refuses_eight_three_level_factors():
+    specs = [FactorSpec(f"F{i}", kind="categorical", low="a", high="c", levels=list("abc")) for i in range(8)]
+    with pytest.raises(ValueError, match="deux niveaux"):
+        taguchi_design(specs, "L18")
+
+
+@pytest.mark.parametrize("goal", ["comprendre", "regler"])
+@pytest.mark.parametrize("choices", [(0, 2), (0, 3), (0, 0, 3), (2, 3), (3, 3)])
+def test_a_simulation_plan_never_repeats_a_calculation(choices, goal):
+    factors = [
+        FactorSpec(f"F{i}", levels=list("ABC"[:n]), kind="categorical") if n else FactorSpec(f"F{i}", low=10.0, high=20.0)
+        for i, n in enumerate(choices)
+    ]
+    advice = advise_plan(factors, StudyNeeds(goal=goal, simulation=True))
+    for option in [advice.best, *(option for _, option in advice.alternatives)]:
+        assert not option.design.design[[factor.name for factor in factors]].duplicated().any()

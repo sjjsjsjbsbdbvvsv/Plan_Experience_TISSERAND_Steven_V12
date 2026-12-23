@@ -11,6 +11,8 @@ const f = (v, d = 4) => {
   if (Math.abs(v) >= 1000 && Math.abs(v) < 1e6) t = String(Math.round(v * 10) / 10);
   return t.replace("-", "−").replace(".", ",");
 };
+/* Une mesure, avec les décimales qui ont un sens pour elle. */
+const fd = (v, d) => { if (v == null || d == null || d > 6 || Math.abs(v) >= 1e6) return f(v); const t = v.toFixed(d); return (+t === 0 ? t.replace("-", "") : t).replace("-", "−").replace(".", ","); };
 const exact = v => v == null ? "" : typeof v === "string" ? v : String(+v.toPrecision(10)).replace(".", ",");
 const num = t => { t = String(t ?? "").replace(/[\s\u00a0\u202f]/g, "").replace(",", ".").replace("−", "-"); return t === "" || !isFinite(t) ? null : +t; };
 const pv = p => p == null ? "" : p < .001 ? "< 0,001" : p.toFixed(3).replace(".", ",");
@@ -21,7 +23,7 @@ const nice = html => html.replace(/>[^<]+/g, t => t.replace(/« /g, "«\u00a0").
 
 let state = { study: null }, view = "accueil", step = 0, tab = "resultat", resp = 0, cur = 0, home = null, advice = null, chosen = 0;
 let learning = false, report = null, best = null, settings = null, axes = null, chart = "zone", checks = null, warned = null, busy = 0;
-const VIEWS = [["decrire", "Décrire"], ["plan", "Plan"], ["essais", "Essais"], ["resultats", "Résultats"], ["rapport", "Rapport"]];
+const VIEWS = [["decrire", "Décrire"], ["plan", "Plan"], ["essais", "Essais"], ["resultats", "Résultats"], ["confirmer", "Confirmer"], ["rapport", "Rapport"]];
 const STEPS = [["anova", "ANOVA"], ["qualite", "Qualité"], ["effets", "Effets"], ["interactions", "Interactions"], ["surfaces", "Surfaces"], ["reglage", "Réglage conseillé"], ["prediction", "Prédiction"]];
 
 async function api(name, data = {}) {
@@ -55,12 +57,14 @@ async function change(name, data, yes = "Continuer") {
 function adopt(next) { state = next; report = best = settings = checks = null; }
 const guard = action => async (...args) => { try { await action(...args); } catch (e) { if (!e.shown) console.error(e); toast(e.shown ? e.message : "Cette action n'a pas abouti. Réessayez."); } };
 
+const ICONS = { accueil: "M3 11L12 4l9 7M6 9.5V20h12V9.5", decrire: "M4 20l1-4L16.5 4.5l3 3L8 19zM14 7l3 3", plan: "M5 5h14v14H5zM5 12h14M12 5v14", essais: "M9 3h6M10 3v6L5 19a1.5 1.5 0 0 0 1.4 2h11.2a1.5 1.5 0 0 0 1.4-2L14 9V3M7.5 15h9", resultats: "M4 20h16M7 20v-7M12 20V5M17 20v-11", confirmer: "M12 3l8 3v6c0 5-3.5 8-8 9c-4.5-1-8-4-8-9V6zM8.5 12l2.5 2.5l4.5-5", rapport: "M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6" };
+const icon = id => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="${ICONS[id]}"/></svg>`;
 /* Cadre ------------------------------------------------------------------ */
 function frame() {
-  const S = state.study, ok = { decrire: S && !state.missing.length, plan: S?.runs.length, essais: state.complete, resultats: false, rapport: false };
+  const S = state.study, ok = { decrire: S && !state.missing.length, plan: S?.runs.length, essais: state.complete, resultats: false, confirmer: S && Object.values(S.confirmation || {}).flat().some(v => v != null), rapport: false };
   $("#nav").innerHTML = `<div class="brand"><img src="logo.svg" alt=""><span>Plan<br>d'Expérience</span></div>
-<button data-go="accueil" ${view === "accueil" ? 'aria-current="page"' : ""} title="Accueil"><i aria-hidden="true"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M2 8L8 2.5L14 8M4 7v6.5h8V7"/></svg></i><span>Accueil</span></button>` +
-    VIEWS.map(([id, name], i) => `<button data-go="${id}" title="${name}" ${S ? "" : "disabled"} class="${ok[id] ? "done" : ""}" ${view === id ? 'aria-current="page"' : ""}><i aria-hidden="true">${ok[id] && view !== id ? "✓" : i + 1}</i><span>${name}</span></button>`).join("") +
+<button data-go="accueil" ${view === "accueil" ? 'aria-current="page"' : ""} title="Accueil"><i aria-hidden="true">${icon("accueil")}</i><span>Accueil</span></button>` +
+    VIEWS.map(([id, name]) => `<button data-go="${id}" title="${name}" ${S ? "" : "disabled"} class="${ok[id] ? "done" : ""}" ${view === id ? 'aria-current="page"' : ""}><i aria-hidden="true">${icon(id)}${ok[id] ? "<u>✓</u>" : ""}</i><span>${name}</span></button>`).join("") +
     `<footer>Version ${esc(state.version || home?.version)}<br>Vos données restent sur ce PC.</footer>`;
   const bar = $("#bar");
   bar.hidden = view === "accueil";
@@ -76,8 +80,9 @@ async function render(top) {
     const waiting = setTimeout(() => { if (mine === busy) main.innerHTML = '<div class="pg"><div class="row"><span class="wait"></span>Calcul en cours…</div></div>'; }, 250);
     try { html = await HTML[view](); } finally { clearTimeout(waiting); }
   } catch (e) {
+    if (mine !== busy) return; // Un autre écran a été demandé entre-temps.
     if (!e.shown) console.error(e);
-    html = `<div class="pg"><div class="empty"><h1>${view === "resultats" || view === "rapport" ? "Les résultats ne sont pas encore prêts" : "Cet écran n'a pas pu s'afficher"}</h1><p class="lead">${esc(e.shown ? e.message : "Réessayez, ou rouvrez l'étude depuis l'accueil.")}</p>${state.study ? `<button class="go" data-go="${state.study.runs.length ? "essais" : state.missing.length ? "decrire" : "plan"}">${state.study.runs.length ? "Aller aux essais" : state.missing.length ? "Compléter la description" : "Choisir un plan"}</button>` : ""}</div></div>`;
+    html = `<div class="pg"><div class="empty"><h1>${["resultats", "confirmer", "rapport"].includes(view) ? "Les résultats ne sont pas encore prêts" : "Cet écran n'a pas pu s'afficher"}</h1><p class="lead">${esc(e.shown ? e.message : "Réessayez, ou rouvrez l'étude depuis l'accueil.")}</p>${state.study ? `<button class="go" data-go="${state.study.runs.length ? "essais" : state.missing.length ? "decrire" : "plan"}">${state.study.runs.length ? "Aller aux essais" : state.missing.length ? "Compléter la description" : "Choisir un plan"}</button>` : ""}</div></div>`;
   }
   if (mine !== busy) return;
   main.innerHTML = nice(html);
@@ -102,7 +107,9 @@ HTML.accueil = async () => {
   const list = home.studies;
   return `<section class="hero"><div><h1>Trouvez le bon réglage en peu d'essais</h1><p>Décrivez ce que vous réglez et ce que vous mesurez. Le logiciel choisit le plan, puis vous guide de l'ANOVA jusqu'à la prédiction.</p>
 <div class="row"><button class="go" data-new="blank">Nouvelle étude</button><button data-new="example">Voir une étude terminée</button></div></div>${CUBE}</section>
-<div class="pg"><div class="stack"><h2>Mes études</h2>${list.length ? `<div class="list">${list.map(s => s.damaged ? `<div class="broken"><b>${esc(s.name)}</b><span class="s">Fichier abîmé : le logiciel ne peut pas l'ouvrir. Il est toujours dans le dossier « Études ».</span></div>` : `<button data-open="${esc(s.file)}"><span><b>${esc(s.name)}</b><span class="s">${esc(s.purpose)}</span></span><span>${s.total ? `${s.done} essai${s.done > 1 ? "s" : ""} sur ${s.total}<span class="prog"><u data-w="${s.done / s.total}"></u></span>` : "Plan à choisir"}</span><span class="s">${esc(s.date)}</span></button>`).join("")}</div>` : `<p class="lead">Aucune étude pour l'instant. « Voir une étude terminée » ouvre de vraies mesures d'injection plastique, publiées par des chercheurs.</p>`}</div>
+<div class="pg"><div class="stack"><h2>Partir d'un cas d'usage</h2><p class="lead">Réglages et plages viennent d'études publiées. Aucun professionnel du métier ne les a encore validés : adaptez-les à votre matière et à votre machine.</p>
+<div class="cases">${home.cases.map(c => `<button data-new="cas:${c.id}"><span class="s">${esc(c.domain)}</span><b>${esc(c.title)}</b><span class="s">${c.factors} réglages proposés</span>${c.checked ? "" : '<span class="mark o"><i aria-hidden="true">!</i>Réglages peu vérifiés</span>'}</button>`).join("")}</div></div>
+<div class="stack"><h2>Mes études</h2>${list.length ? `<div class="list">${list.map(s => s.damaged ? `<div class="broken"><b>${esc(s.name)}</b><span class="s">Fichier abîmé : le logiciel ne peut pas l'ouvrir. Il est toujours dans le dossier « Études ».</span></div>` : `<button data-open="${esc(s.file)}"><span><b>${esc(s.name)}</b><span class="s">${esc(s.purpose)}</span></span><span>${s.total ? `${s.done} essai${s.done > 1 ? "s" : ""} sur ${s.total}<span class="prog"><u data-w="${s.done / s.total}"></u></span>` : "Plan à choisir"}</span><span class="s">${esc(s.date)}</span></button>`).join("")}</div>` : `<p class="lead">Aucune étude pour l'instant. « Voir une étude terminée » ouvre de vraies mesures d'injection plastique, publiées par des chercheurs.</p>`}</div>
 <p class="s">Vos études sont dans ${esc(home.folder)}. <button class="link" data-show="folder">Ouvrir le dossier</button></p></div>`;
 };
 AFTER.accueil = () => $$("[data-w]").forEach(e => e.style.width = 100 * e.dataset.w + "%");
@@ -114,6 +121,7 @@ const NUM = 'inputmode="decimal"';
 HTML.decrire = async () => {
   const S = draft = draft || structuredClone(state.study);
   return `<div class="pg"><div><h1>Décrire l'étude</h1><p class="lead">Dites ce que vous voulez améliorer, ce que vous mesurez et ce que vous pouvez régler.</p></div>
+${S.case ? `<div class="conf o"><i aria-hidden="true">!</i><div><b>Plages à adapter avant de commencer</b><p>${esc(S.case.caution)}</p><p class="s">Source : ${esc(S.case.source)}. ${esc(S.case.url)}</p></div></div>` : ""}
 ${S.source ? `<p class="s">Mesures publiées : ${esc(S.source.text)}. ${esc(S.source.url)}</p>` : ""}
 <fieldset><legend>Que voulez-vous améliorer ?</legend><div class="two">${field("Nom de l'étude", "name", S.name)}${field("But, en une phrase (facultatif)", "purpose", S.purpose)}</div></fieldset>
 <fieldset><legend>Que mesurez-vous ?</legend>${S.responses.map((r, i) => `<div class="item rep">${field("Mesure", `responses.${i}.name`, r.name)}${field("Unité", `responses.${i}.unit`, r.unit)}
@@ -215,7 +223,7 @@ HTML.resultats = async () => {
 ${S.responses.length > 1 && (step < 5 || tab === "comprendre") ? `<div class="seg" role="group" aria-label="Mesure étudiée">${S.responses.map((r, i) => `<button data-resp="${i}" aria-pressed="${i === resp}">${esc(r.name)}</button>`).join("")}</div>` : ""}</div>
 ${id === "qualite" && tab === "resultat" ? `<div class="conf ${t}"><i aria-hidden="true">${mark}</i><div><b>${esc(c.confidence)}</b><p>${c.reasons.map(esc).join(" ")}</p></div></div>` : ""}
 ${body}
-<div class="row end">${step ? `<button data-step="${step - 1}">${STEPS[step - 1][1]}</button>` : "<span></span>"}${step < STEPS.length - 1 ? `<button class="go" data-step="${step + 1}">Continuer : ${STEPS[step + 1][1]}</button>` : '<button class="go" data-go="rapport">Créer le rapport</button>'}</div></div>`;
+<div class="row end">${step ? `<button data-step="${step - 1}">${STEPS[step - 1][1]}</button>` : "<span></span>"}${step < STEPS.length - 1 ? `<button class="go" data-step="${step + 1}">Continuer : ${STEPS[step + 1][1]}</button>` : '<button class="go" data-go="confirmer">Continuer : confirmer ce réglage</button>'}</div></div>`;
 };
 const badge = v => { const k = { "Effet prouvé": ["g", "✓"], "Piste à confirmer": ["o", "~"], "Réponse courbe": ["o", "~"] }[v]; return !v ? "" : `<span class="mark ${k ? k[0] : ""}" style="font-weight:600">${k ? `<i aria-hidden="true">${k[1]}</i>` : ""}${esc(v)}</span>`; };
 /* Pourquoi le logiciel retient parfois moins d'effets que Minitab. */
@@ -267,18 +275,23 @@ ${rest.length ? `<h3>Les autres réglages</h3>${rest.map(slider).join("")}` : ""
 <div class="best">${S.factors.map(q => `<div><span>${esc(q.name)}</span><strong>${esc(f(b.settings[q.name]))}<small>${unit(q.unit)}</small></strong></div>`).join("")}</div>
 <div class="pred">${b.predictions.map(predCard).join("")}</div>
 ${b.edges.length ? `<p>Ce réglage touche le bord de la plage pour ${names(b.edges.map(x => `« ${esc(x)} »`))} : un réglage encore meilleur existe peut-être au-delà.</p>` : ""}
-${b.trusted ? "" : `<div class="conf r"><i aria-hidden="true">!</i><div><b>À ne pas appliquer sans vérifier</b><p>Au moins une mesure est mal prévue par le modèle. Faites les essais de confirmation avant de décider.</p></div></div>`}`;
+${toConfirm()}`;
   },
   prediction() {
-    const S = state.study, kept = S.confirmation || {};
+    const S = state.study;
     return `<h1>Que donnera un autre réglage ?</h1>${best.trusted ? "" : `<div class="conf r"><i aria-hidden="true">!</i><div><b>Prévision peu fiable</b><p>Au moins une mesure est mal prévue par le modèle. Servez-vous de cet écran pour vous orienter, pas pour décider.</p></div></div>`}
-<div class="two"><div class="stack">${S.factors.map(slider).join("")}<div><button id="reset">Revenir au réglage conseillé</button></div></div><div class="pred" id="pred" aria-live="polite"></div></div>
-<section class="stack"><h2>Confirmer le réglage conseillé</h2><p class="lead">Réglez la machine sur ${S.factors.map(q => `${esc(q.name)} ${esc(f(best.settings[q.name]))}${unit(q.unit)}`).join(", ")}. Faites trois pièces et notez les mesures.</p>
-${S.responses.map((r, i) => `<div class="item" style="grid-template-columns:minmax(0,1.4fr) repeat(3,minmax(0,1fr))"><b>${esc(r.name)}${r.unit ? ` (${esc(r.unit)})` : ""}</b>${[0, 1, 2].map(k => `<label>Pièce ${k + 1}<input ${NUM} data-c="${i}.${k}" autocomplete="off" value="${esc(exact(kept[r.name]?.[k]))}"></label>`).join("")}<p class="foot" id="check${i}" role="status"></p></div>`).join("")}<div><button id="confirm">Comparer à la prévision</button></div></section>`;
+<div class="two"><div class="stack">${S.factors.map(slider).join("")}<div><button id="reset">Revenir au réglage conseillé</button></div></div><div class="pred" id="pred" aria-live="polite"></div></div>`;
   },
 };
 const slider = x => { const i = state.study.factors.indexOf(x); return x.kind === "categorical" ? `<label>${esc(x.name)}<select data-set="${i}">${x.levels.map(l => `<option ${settings[x.name] === l ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></label>` : `<div class="slide"><div class="top"><label for="sl${i}">${esc(x.name)}</label><output id="out${i}">${f(settings[x.name])}${unit(x.unit)}</output></div><input type="range" id="sl${i}" data-set="${i}" min="${x.low}" max="${x.high}" step="${(x.high - x.low) / 100}" value="${settings[x.name]}"><div class="ends"><span>${f(x.low)}</span><span>conseillé : ${f(best.settings[x.name])}</span><span>${f(x.high)}</span></div></div>`; };
-const predCard = x => { const [t, m] = { "Conforme": ["g", "✓"], "De justesse": ["o", "~"], "Hors limite": ["r", "✕"] }[x.status] || ["n", ""]; return `<div class="${t}"><span style="color:var(--ink)">${esc(x.response)}</span><strong>${f(x.mean)}${unit(x.unit)}</strong>${m ? `<b>${m} ${x.status}</b>` : ""}<p>${x.low == null ? "Incertitude non calculable" : `Une pièce : entre ${f(x.low)} et ${f(x.high)}`}</p></div>`; };
+/* Le réglage conseillé reste un calcul tant que rien ne l'a vérifié. */
+const confirmed = () => Object.values(state.study.confirmation || {}).flat().some(v => v != null);
+function toConfirm() {
+  const doubts = best.predictions.filter(x => x.doubt), sim = state.study.needs.simulation;
+  if (confirmed()) return `<div class="conf n"><i aria-hidden="true">i</i><div><b>${sim ? "Vous avez déjà vérifié ce réglage" : "Vous avez déjà fait des essais de confirmation"}</b><p>Leur comparaison avec la prévision est dans l'étape « Confirmer ».</p><button data-go="confirmer">Voir la confirmation</button></div></div>`;
+  return `<div class="conf ${best.trusted ? "o" : "r"}"><i aria-hidden="true">!</i><div><b>${doubts.length ? "À ne pas appliquer sans vérifier" : "C'est encore un calcul, pas une mesure"}</b><p>${doubts.length ? [...new Set(doubts.map(x => x.doubt))].map(d => `${names(doubts.filter(x => x.doubt === d).map(x => esc(x.response)))} : ${esc(d[0].toLowerCase() + d.slice(1))}`).join(" ") : "L'intervalle suppose que le modèle est juste et que rien n'a changé depuis les essais."} ${sim ? "Lancez le calcul à ce réglage pour le vérifier." : "Trois pièces à ce réglage suffisent à le vérifier."}</p><button class="go" data-go="confirmer">Confirmer ce réglage</button></div></div>`;
+}
+const predCard = x => { const [t, m, label] = x.doubt && x.status !== "Hors limite" ? ["o", "!", "À confirmer"] : { "Conforme": ["g", "✓"], "De justesse": ["o", "~"], "Hors limite": ["r", "✕"] }[x.status]?.concat(x.status) || ["n", ""]; return `<div class="${t}"><span style="color:var(--ink)">${esc(x.response)}</span><strong>${fd(x.mean, x.digits)}${unit(x.unit)}</strong>${m ? `<b>${m} ${label}</b>` : ""}<p>${x.low == null ? "Incertitude non calculable" : `Une pièce : entre ${fd(x.low, x.digits)} et ${fd(x.high, x.digits)}${x.doubt ? ", si le modèle est juste" : ""}`}</p></div>`; };
 const DETAIL = {
   anova() {
     const A = report.anova;
@@ -295,7 +308,7 @@ ${[...A.warnings, ...(A.dropped.length ? ["Termes impossibles à séparer, retir
 <div class="scroll"><table><thead><tr><th>Terme</th><th>Coefficient codé</th><th>Erreur type</th><th>T</th><th>Valeur p</th></tr></thead><tbody>${report.effects.coefficients.map(r => `<tr><td>${esc(r.term)}</td><td>${f(r.value, 5)}</td><td>${f(r.error)}</td><td>${f(r.t)}</td><td>${pv(r.p)}</td></tr>`).join("")}</tbody></table></div>`;
   },
   interactions() {
-    return `<h1>Chaque paire en détail</h1><p class="lead">Prévision aux quatre coins de chaque paire. Sans interaction, le changement serait le même sur les deux lignes.</p>${report.interactions.map(x => { const u = state.study.responses[resp].unit; return `<section class="stack"><h3>${esc(x.first)} et ${esc(x.second)} : ${esc(x.status.toLowerCase())}${x.p == null ? "" : `, p = ${pv(x.p)}`}</h3>${x.lines.length ? `<div class="scroll"><table><thead><tr><th>${esc(x.second)}</th><th>${esc(x.first)} : ${f(x.lines[0].x[0])}${unit(x.first_unit)}</th><th>${esc(x.first)} : ${f(x.lines[0].x.at(-1))}${unit(x.first_unit)}</th><th>Changement</th></tr></thead><tbody>${x.lines.map(l => `<tr><td>${f(l.level)}${unit(x.second_unit)}</td><td>${f(l.y[0])}${unit(u)}</td><td>${f(l.y.at(-1))}${unit(u)}</td><td>${l.y.at(-1) > l.y[0] ? "+" : ""}${f(l.y.at(-1) - l.y[0], 3)}</td></tr>`).join("")}</tbody></table></div>` : `<p>${esc(x.message)}</p>`}</section>`; }).join("")}`;
+    return `<h1>Chaque paire en détail</h1><p class="lead">Prévision aux quatre coins de chaque paire. Sans interaction, le changement serait le même sur les deux lignes.</p>${report.interactions.map(x => { const u = state.study.responses[resp].unit; return `<section class="stack"><h3>${esc(x.first)} et ${esc(x.second)} : ${esc(x.status.toLowerCase())}${x.p == null ? "" : `, p = ${pv(x.p)}`}</h3>${x.lines.length ? `<div class="scroll"><table><thead><tr><th>${esc(x.second)}</th><th>${esc(x.first)} : ${f(x.lines[0].x[0])}${unit(x.first_unit)}</th><th>${esc(x.first)} : ${f(x.lines[0].x.at(-1))}${unit(x.first_unit)}</th><th>Changement</th></tr></thead><tbody>${x.lines.map(l => `<tr><td>${f(l.level)}${unit(x.second_unit)}</td><td>${fd(l.y[0], report.digits)}${unit(u)}</td><td>${fd(l.y.at(-1), report.digits)}${unit(u)}</td><td>${l.y.at(-1) > l.y[0] ? "+" : ""}${fd(l.y.at(-1) - l.y[0], report.digits)}</td></tr>`).join("")}</tbody></table></div>` : `<p>${esc(x.message)}</p>`}</section>`; }).join("")}`;
   },
   qualite() {
     const C = report.check, A = report.anova;
@@ -316,8 +329,8 @@ ${[...A.warnings, ...(A.dropped.length ? ["Termes impossibles à séparer, retir
     return `<h1>Les intervalles au réglage choisi</h1><p class="lead">Réglage : ${S.factors.map(q => `${esc(q.name)} ${esc(f(settings[q.name]))}${unit(q.unit)}`).join(", ")}. Les intervalles sont calculés à 95 %.</p><div class="scroll"><table><thead><tr><th>Mesure</th><th>Prévision</th><th>Moyenne, entre</th><th>Une pièce, entre</th></tr></thead><tbody id="intervals"></tbody></table></div>`;
   },
   reglage() {
-    const S = state.study, wish = r => r.goal === "target" ? `${f(r.target)} ± ${f(r.tolerance)}` : r.limit == null ? (r.goal === "minimize" ? "la plus petite" : "la plus grande") : `${r.goal === "minimize" ? "au plus" : "au moins"} ${f(r.limit)}`;
-    return `<h1>Le réglage conseillé en chiffres</h1><div class="scroll"><table><thead><tr><th>Mesure</th><th>Souhait</th><th>Prévision</th><th>Moyenne, entre</th><th>Une pièce, entre</th><th class="l">État</th></tr></thead><tbody>${best.predictions.map((x, i) => `<tr><td>${esc(x.response)}</td><td>${wish(S.responses[i])}${unit(x.unit)}</td><td>${f(x.mean)}</td><td>${x.mean_low == null ? "" : `${f(x.mean_low)} et ${f(x.mean_high)}`}</td><td>${x.low == null ? "" : `${f(x.low)} et ${f(x.high)}`}</td><td class="l">${esc(x.status)}</td></tr>`).join("")}</tbody></table></div>
+    const S = state.study, has = r => r.goal === "target" || r.limit != null, wish = r => r.goal === "target" ? `${f(r.target)} ± ${f(r.tolerance)}` : r.limit == null ? (r.goal === "minimize" ? "la plus petite" : "la plus grande") : `${r.goal === "minimize" ? "au plus" : "au moins"} ${f(r.limit)}`;
+    return `<h1>Le réglage conseillé en chiffres</h1><div class="scroll"><table><thead><tr><th>Mesure</th><th>Souhait</th><th>Prévision</th><th>Moyenne, entre</th><th>Une pièce, entre</th><th class="l">État</th></tr></thead><tbody>${best.predictions.map((x, i) => `<tr><td>${esc(x.response)}</td><td>${wish(S.responses[i])}${has(S.responses[i]) ? unit(x.unit) : ""}</td><td>${fd(x.mean, x.digits)}</td><td>${x.mean_low == null ? "" : `${fd(x.mean_low, x.digits)} et ${fd(x.mean_high, x.digits)}`}</td><td>${x.low == null ? "" : `${fd(x.low, x.digits)} et ${fd(x.high, x.digits)}`}</td><td class="l">${esc(x.status)}${x.doubt ? ", à confirmer" : ""}</td></tr>`).join("")}</tbody></table></div>
 <p class="lead">Sans limite donnée, le logiciel cherche la plus petite ou la plus grande valeur possible dans les plages essayées, en donnant la même importance à chaque mesure.</p>`;
   },
 };
@@ -372,7 +385,7 @@ function refresh() {
     const mine = ++ticket, a = await api("predict", { settings });
     if (mine !== ticket) return;
     if ($("#pred")) $("#pred").innerHTML = nice(a.predictions.map(predCard).join(""));
-    if ($("#intervals")) $("#intervals").innerHTML = a.predictions.map(x => `<tr><td>${esc(x.response)}</td><td>${f(x.mean)}${unit(x.unit)}</td><td>${x.mean_low == null ? "" : `${f(x.mean_low)} et ${f(x.mean_high)}`}</td><td>${x.low == null ? "" : `${f(x.low)} et ${f(x.high)}`}</td></tr>`).join("");
+    if ($("#intervals")) $("#intervals").innerHTML = a.predictions.map(x => `<tr><td>${esc(x.response)}</td><td>${fd(x.mean, x.digits)}${unit(x.unit)}</td><td>${x.mean_low == null ? "" : `${fd(x.mean_low, x.digits)} et ${fd(x.mean_high, x.digits)}`}</td><td>${x.low == null ? "" : `${fd(x.low, x.digits)} et ${fd(x.high, x.digits)}`}</td></tr>`).join("");
     await drawMap();
   }), 60);
 }
@@ -381,26 +394,57 @@ AFTER.resultats = async () => {
   for (const e of $$("[data-plot]")) { const fig = e.dataset.plot === "henry" ? henry() : figs[e.dataset.plot]; if (fig) await draw(e, fig); else e.textContent = "Ce graphique demande plus d'essais que de termes dans le modèle."; }
   for (const e of $$("[data-pair]")) await draw(e, pairFigure(report.interactions[e.dataset.pair]));
   if ($("#pred") || $("#intervals") || $("#map")) refresh();
-  if (STEPS[step][0] === "prediction" && tab === "resultat" && state.study.confirmation) await showChecks(state.study.confirmation);
 };
+HTML.confirmer = async () => {
+  await need();
+  const S = state.study, kept = S.confirmation || {}, sim = S.needs.simulation, count = sim ? 1 : 3;
+  return `<div class="pg"><div><h1>Confirmez avant de décider</h1><p class="lead">${sim ? "Le réglage conseillé vient d'un modèle simplifié de vos calculs. Lancez le vrai calcul à ce réglage, puis comparez." : "Le réglage conseillé vient d'un calcul. Réglez la machine ainsi, faites trois pièces, puis comparez-les à la prévision."}</p></div>
+<div class="best">${S.factors.map(q => `<div><span>${esc(q.name)}</span><strong>${esc(f(best.settings[q.name]))}<small>${unit(q.unit)}</small></strong></div>`).join("")}</div>
+<div id="verdict" role="status"></div>
+${S.responses.map((r, i) => `<div class="item" style="grid-template-columns:minmax(0,1.4fr) repeat(${count},minmax(0,1fr))"><b>${esc(r.name)}${r.unit ? ` (${esc(r.unit)})` : ""}</b>${Array.from({ length: count }, (_, k) => `<label>${sim ? "Résultat du calcul" : `Pièce ${k + 1}`}<input ${NUM} data-c="${i}.${k}" autocomplete="off" value="${esc(exact(kept[r.name]?.[k]))}"></label>`).join("")}<p class="foot" id="check${i}"></p></div>`).join("")}
+<div class="row end"><button data-go="rapport">${confirmed() ? "Créer le rapport" : "Passer au rapport sans confirmer"}</button><button class="go" id="confirm">Comparer à la prévision</button></div></div>`;
+};
+AFTER.confirmer = () => showChecks(state.study.confirmation || {});
+/* Ce que disent les essais de confirmation, toutes mesures ensemble. */
+function verdict(checks) {
+  const seen = checks.filter(x => x.observed != null), wrong = seen.filter(x => x.confirmed === false), over = seen.filter(x => !x.within_limit), said = l => names(l.map(x => `« ${esc(x.response)} »`));
+  if (!seen.length) return "";
+  const [t, m, title, text] = wrong.length ? ["r", "✕", "Le réglage n'est pas confirmé", `L'écart est trop grand pour ${said(wrong)}. N'appliquez pas ce réglage tel quel : vérifiez la mesure et ce qui a changé depuis les essais, comme la matière, l'outillage ou la température. Si l'écart revient, le modèle est trop simple et il faut des essais plus proches de ce réglage.`]
+    : over.length ? ["o", "!", "La prévision est juste, mais une limite est dépassée", `Vérifiez ${said(over)} avant d'appliquer ce réglage.`]
+    : seen.length < checks.length ? ["o", "~", "Confirmation incomplète", `Il reste à mesurer ${said(checks.filter(x => x.observed == null))}.`]
+    : seen.some(x => x.confirmed == null) ? ["o", "~", "Comparaison à lire vous-même", state.study.needs.simulation ? "Une simulation n'a pas d'incertitude : jugez si l'écart ci-dessous est acceptable pour vous." : "Ce plan ne permet pas de calculer l'incertitude de la prévision."]
+    : ["g", "✓", "Le réglage est confirmé", "Les mesures tombent dans l'intervalle prévu."];
+  return `<div class="conf ${t}"><i aria-hidden="true">${m}</i><div><b>${title}</b><p>${text}</p></div></div>`;
+}
 async function showChecks(values) {
   const a = await api("confirm", { values });
   state.undo = a.undo; state.study.confirmation = values; frame();
-  a.checks.forEach((x, i) => { const e = $("#check" + i); if (!e) return; const [t, m, h] = x.observed == null ? ["n", "", `Moyenne de trois pièces attendue autour de ${f(x.mean)}${unit(x.unit)}.`] : x.confirmed === false ? ["r", "✕", "Non confirmé."] : !x.within_limit ? ["o", "!", "La prévision est juste, mais la limite est dépassée."] : x.confirmed ? ["g", "✓", "Confirmé."] : ["n", "", "Comparaison sans intervalle."]; e.className = "foot"; e.innerHTML = nice(`${m ? `<b class="${t}" style="background:none">${m} ${h}</b>` : h} ${x.observed == null ? "" : `Moyenne ${f(x.observed)}${unit(x.unit)}${x.low == null ? "" : `, attendue entre ${f(x.low)} et ${f(x.high)}`}${x.mean ? `. Écart avec la prévision : ${share(Math.abs(x.observed / x.mean - 1))}` : ""}. ${esc(x.message)}`}`); });
+  if ($("#verdict")) $("#verdict").innerHTML = nice(verdict(a.checks));
+  a.checks.forEach((x, i) => { const e = $("#check" + i); if (!e) return; const [t, m, h] = x.observed == null ? ["n", "", `Attendu autour de ${fd(x.mean, x.digits)}${unit(x.unit)}.${x.doubt ? " " + esc(x.doubt) : ""}`] : x.confirmed === false ? ["r", "✕", "Non confirmé."] : !x.within_limit ? ["o", "!", "La prévision est juste, mais la limite est dépassée."] : x.confirmed ? ["g", "✓", "Confirmé."] : ["n", "", "Comparaison sans intervalle."]; e.className = "foot"; e.innerHTML = nice(`${m ? `<b class="${t}" style="background:none">${m} ${h}</b>` : h} ${x.observed == null ? "" : `Moyenne ${fd(x.observed, x.digits)}${unit(x.unit)}${x.low == null ? "" : `, attendue entre ${fd(x.low, x.digits)} et ${fd(x.high, x.digits)}`}${x.mean ? `. Écart avec la prévision : ${share(Math.abs(x.observed / x.mean - 1))}` : ""}. ${esc(x.message)}`}`); });
 }
 
 /* Rapport ---------------------------------------------------------------- */
 HTML.rapport = async () => {
   await need();
-  return `<div class="pg"><div><h1>Partager les résultats</h1><p class="lead">Le rapport suit l'ordre de l'analyse, de l'ANOVA à la prédiction.</p></div>
-<div class="two"><div class="stack"><h2>Rapport PDF</h2><p>Conclusions, tableau d'ANOVA, graphiques, réglage conseillé, confirmation et liste des essais.</p><div><button class="go" data-export="pdf">Créer le rapport PDF</button></div></div>
+  const { questions } = await api("questions");
+  return `<div class="pg"><div><h1>Partager les résultats</h1><p class="lead">Le rapport raconte toute l'étude : pourquoi, quels réglages, quel plan, les mesures, l'analyse et la conclusion.</p></div>
+<fieldset><legend>Ce que le logiciel ne peut pas deviner</legend><p>Vos réponses sont ajoutées au rapport. Une question sans réponse n'y apparaît pas.</p><div class="two">${questions.map(q => `<label>${esc(q.text)}<textarea data-ctx="${q.id}" rows="2" maxlength="1000" placeholder="Exemple : ${esc(q.example)}">${esc(q.answer)}</textarea></label>`).join("")}</div></fieldset>
+<div class="two"><div class="stack"><h2>Rapport PDF</h2><p>L'étude complète, à transmettre ou à archiver.${confirmed() ? "" : " Il précisera que le réglage conseillé n'est pas encore confirmé."}</p><div><button class="go" data-export="pdf">Créer le rapport PDF</button></div></div>
 <div class="stack"><h2>Fichier Excel</h2><p>Les essais et leurs mesures, dans l'ordre de réalisation.</p><div><button data-export="excel">Créer le fichier Excel</button></div></div></div><p id="done" role="status"></p></div>`;
 };
+
+let saving = Promise.resolve();
+const saveContext = () => saving = saving.catch(() => {}).then(async () => {
+  const boxes = $$("[data-ctx]"); if (!boxes.length) return;
+  const answers = Object.fromEntries(boxes.map(b => [b.dataset.ctx, b.value]));
+  if (boxes.every(b => b.value.trim() === (state.study.context[b.dataset.ctx] ?? ""))) return;
+  state = await api("context", { answers }); frame();
+});
 
 /* Actions ---------------------------------------------------------------- */
 const CLICK = {
   go: b => go(b.dataset.go),
-  new: async b => { adopt(await api("new", { kind: b.dataset.new })); resp = cur = chosen = 0; axes = advice = draft = null; view = b.dataset.new === "blank" ? "decrire" : "resultats"; step = 0; tab = "resultat"; await render(true); },
+  new: async b => { adopt(await api("new", { kind: b.dataset.new })); resp = cur = chosen = 0; axes = advice = draft = null; view = b.dataset.new === "example" ? "resultats" : "decrire"; step = 0; tab = "resultat"; await render(true); },
   open: async b => { adopt(await api("open", { file: b.dataset.open })); resp = chosen = step = 0; tab = "resultat"; axes = advice = draft = null; view = state.complete ? "resultats" : state.study.runs.length ? "essais" : "decrire"; firstEmpty(); await render(true); },
   show: b => api("show", { target: b.dataset.show }),
   add: async b => { const k = b.dataset.add; draft[k].push(k === "factors" ? { name: "", unit: "", kind: "quantitative", low: null, high: null, levels: [], hard: false } : { name: "", unit: "", goal: "minimize", limit: null, target: null, tolerance: null, useful: null }); await render(); $(`[data-f="${k}.${draft[k].length - 1}.name"]`).focus(); },
@@ -414,6 +458,7 @@ const CLICK = {
   export: async b => {
     b.disabled = true;
     try {
+      await saveContext();
       const a = await api("export", { kind: b.dataset.export }), d = $("#done");
       if (d) d.innerHTML = nice(`« ${esc(a.name)} » est enregistré. <button class="link" data-show="export">Ouvrir le fichier</button> <button class="link" data-show="folder">Ouvrir le dossier</button>`); else { toast(`« ${a.name} » est enregistré dans vos documents.`); await api("show", { target: "export" }); }
     } finally { b.disabled = false; }
@@ -433,7 +478,7 @@ const IDS = {
   },
   simplify: async () => { await change("simplify", { response: report.response, value: !report.simplified }); await render(); },
   reset: () => setAll(best.settings),
-  confirm: async () => { const values = {}; for (const [i, r] of state.study.responses.entries()) values[r.name] = [0, 1, 2].map(k => { const t = $(`[data-c="${i}.${k}"]`).value; if (t.trim() && num(t) == null) { const e = new Error(`${r.name}, pièce ${k + 1} : « ${t} » n'est pas un nombre.`); e.shown = true; throw e; } return num(t); }); if (!Object.values(values).flat().some(v => v != null)) return toast("Saisissez au moins une mesure."); await showChecks(values); },
+  confirm: async () => { const values = {}; for (const [i, r] of state.study.responses.entries()) values[r.name] = $$(`[data-c^="${i}."]`).map((e, k) => { const t = e.value; if (t.trim() && num(t) == null) { const e = new Error(`${r.name}, mesure ${k + 1} : « ${t} » n'est pas un nombre.`); e.shown = true; throw e; } return num(t); }); if (!Object.values(values).flat().some(v => v != null)) return toast("Saisissez au moins une mesure."); await showChecks(values); },
 };
 document.addEventListener("click", guard(async e => {
   const b = e.target.closest("button"); if (!b || b.disabled || b.closest("dialog")) return;
@@ -447,7 +492,8 @@ document.addEventListener("input", e => {
 });
 document.addEventListener("change", guard(async e => {
   const t = e.target, d = t.dataset;
-  if (d.f) { if (t.type === "checkbox") setPath(d.f, t.checked); else if (t.tagName === "SELECT") await render(); }
+  if (d.ctx) await saveContext();
+  else if (d.f) { if (t.type === "checkbox") setPath(d.f, t.checked); else if (t.tagName === "SELECT") await render(); }
   else if (d.need) { const needs = { ...state.study.needs, [d.need]: t.type === "checkbox" ? t.checked : t.value }; await change("describe", { description: { needs } }); advice = null; chosen = 0; await render(); }
   else if (d.set != null && t.tagName === "SELECT") { settings[state.study.factors[d.set].name] = t.value; refresh(); }
   else if (d.axis) { const i = +d.axis; if (axes[1 - i] === t.value) axes[1 - i] = axes[i]; axes[i] = t.value; await render(); }

@@ -319,6 +319,28 @@ def taguchi_array(name: str) -> np.ndarray:
     raise ValueError(f"Table Taguchi inconnue : {name}")
 
 
+def _taguchi_columns(factors: list[FactorSpec], array: np.ndarray) -> list[int]:
+    """Colonne de chaque facteur. Aucun choix ne doit manquer dans une colonne trop courte.
+
+    La première colonne de L18 n'a que deux niveaux : elle ne peut pas porter un facteur à trois choix.
+    """
+    count = len(factors)
+    short = int(array[:, 0].max())
+    if short == int(array.max()) or all(factor.kind != "categorical" for factor in factors):
+        return list(range(count))
+    choices = [len(factor.physical_levels()) if factor.kind == "categorical" else 0 for factor in factors]
+    if short in choices:
+        first = choices.index(short)
+    elif count < array.shape[1]:
+        return list(range(1, count + 1))
+    elif 0 in choices:
+        first = choices.index(0)
+    else:
+        raise ValueError("Cette table demande au moins un facteur à deux niveaux.")
+    others = iter(range(1, count))
+    return [0 if index == first else next(others) for index in range(count)]
+
+
 def taguchi_design(
     factors: list[FactorSpec],
     array_name: str,
@@ -334,7 +356,7 @@ def taguchi_design(
             f"La table {array_name} contient {array.shape[1]} colonnes, "
             f"mais {len(factors)} facteurs ont été définis."
         )
-    coded = pd.DataFrame(array[:, : len(factors)], columns=names)
+    coded = pd.DataFrame(array[:, _taguchi_columns(factors, array)], columns=names)
     physical = map_coded_to_physical(coded, factors)
     physical, coded = _randomize_and_annotate(
         physical, coded, randomize=randomize, seed=seed, blocks=blocks

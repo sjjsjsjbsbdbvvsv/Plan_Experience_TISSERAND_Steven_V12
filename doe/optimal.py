@@ -53,12 +53,17 @@ class OptimalSelection:
 
 
 def select_d_optimal(
-    matrix: np.ndarray, runs: int, *, seed: int = 2026, restarts: int = 10
+    matrix: np.ndarray, runs: int, *, seed: int = 2026, restarts: int = 10, repeats: bool = True
 ) -> OptimalSelection:
-    """Choisit ``runs`` lignes de ``matrix`` qui rendent les coefficients les plus précis."""
+    """Choisit ``runs`` lignes de ``matrix`` qui rendent les coefficients les plus précis.
+
+    Sans ``repeats``, une ligne n'est prise qu'une fois.
+    """
     count, columns = matrix.shape
     if runs < columns:
         raise ValueError(f"Ce modèle demande au moins {columns} essais.")
+    if not repeats and runs > count:
+        raise ValueError(f"Il n'existe que {count} essais différents.")
     if np.linalg.matrix_rank(matrix) < columns:
         raise ValueError("Les réglages autorisés ne permettent pas d'estimer tous les termes du modèle.")
     # Une base orthonormée des candidats évite les problèmes d'échelle sans changer le choix.
@@ -67,7 +72,7 @@ def select_d_optimal(
     best: np.ndarray | None = None
     best_value = -np.inf
     for _ in range(restarts):
-        chosen = _starting_rows(basis, runs, rng)
+        chosen = _starting_rows(basis, runs, rng, repeats)
         inverse = np.linalg.inv(basis[chosen].T @ basis[chosen])
         for _ in range(50):
             improved = False
@@ -78,6 +83,8 @@ def select_d_optimal(
                 old_variance = variance[chosen[position]]
                 # Gain du déterminant quand la ligne en place est échangée contre chaque candidat.
                 gain = variance - old_variance - variance * old_variance + covariance**2
+                if not repeats:
+                    gain[chosen] = -np.inf
                 candidate = int(np.argmax(gain))
                 if gain[candidate] > 1e-8:
                     chosen[position] = candidate
@@ -95,7 +102,7 @@ def select_d_optimal(
     )
 
 
-def _starting_rows(basis: np.ndarray, runs: int, rng: np.random.Generator) -> np.ndarray:
+def _starting_rows(basis: np.ndarray, runs: int, rng: np.random.Generator, repeats: bool) -> np.ndarray:
     """Départ au hasard, complété par les candidats les moins bien couverts."""
     columns = basis.shape[1]
     first = rng.choice(len(basis), size=max(1, columns // 2), replace=False)
@@ -104,7 +111,10 @@ def _starting_rows(basis: np.ndarray, runs: int, rng: np.random.Generator) -> np
     while len(chosen) < runs:
         inverse = np.linalg.inv(information)
         variance = np.einsum("ij,jk,ik->i", basis, inverse, basis)
-        row = int(np.argmax(variance * rng.uniform(0.8, 1.0, len(basis))))
+        score = variance * rng.uniform(0.8, 1.0, len(basis))
+        if not repeats:
+            score[chosen] = -np.inf
+        row = int(np.argmax(score))
         chosen.append(row)
         information += np.outer(basis[row], basis[row])
     return np.array(chosen)
@@ -137,6 +147,7 @@ def d_optimal_design(
     constraints: list[LinearConstraint] | None = None,
     forbidden: list[dict[str, object]] | None = None,
     levels: int | None = None,
+    repeats: bool = True,
     randomize: bool = True,
     seed: int = 2026,
 ) -> DesignResult:
@@ -144,6 +155,8 @@ def d_optimal_design(
 
     ``forbidden`` liste les combinaisons impossibles, par exemple ``{"Matière": "PA66",
     "Température": 60}``. ``constraints`` limite des combinaisons de réglages.
+    Sans ``repeats``, chaque essai est différent : une simulation relancée n'apprend rien. Le plan peut
+    alors compter moins de ``runs`` essais, s'il n'existe pas assez de combinaisons.
     """
     names = _factor_columns(factors)
     config = config or AnalysisConfig()
@@ -158,7 +171,8 @@ def d_optimal_design(
     highest = max((term.count(name) for term in terms for name in term), default=1)
     if levels is None:
         # Une limite coupe le domaine entre deux niveaux : une grille plus fine s'en approche mieux.
-        levels = max(5, highest + 1) if constraints or forbidden else highest + 1
+        # Sans répétition, elle offre assez d'essais différents.
+        levels = max(5, highest + 1) if constraints or forbidden or not repeats else highest + 1
     settings = _candidate_settings(factors, levels, seed)
     allowed = np.ones(len(settings), dtype=bool)
     for constraint in constraints or []:
@@ -183,7 +197,9 @@ def d_optimal_design(
     coded = code_physical(settings, factors)
     formula = " + ".join(["1", *(_term_formula(term, internal, categorical) for term in terms)])
     matrix = np.asarray(dmatrix(formula, coded.rename(columns=internal)), dtype=float)
-    selection = select_d_optimal(matrix, runs, seed=seed)
+    if not repeats:
+        runs = min(runs, len(settings))
+    selection = select_d_optimal(matrix, runs, seed=seed, repeats=repeats)
     physical, chosen = _randomize_and_annotate(
         settings.iloc[selection.indices].reset_index(drop=True),
         coded.iloc[selection.indices].reset_index(drop=True),
