@@ -20,6 +20,7 @@ from doe import (
     fit_doe_model,
     optimize_responses,
 )
+from doe.conclusions import CAREFUL, RELIABLE
 from doe.designs import code_physical
 from doe.interactions import CLEAR
 from doe.modeling import _term_p_values
@@ -31,19 +32,19 @@ from doe.plots import (
     response_surface,
 )
 
-from .etude import UserError, french, number, plain, runs_table, specs
+from .etude import UserError, french, is_done, number, plain, runs_table, specs
 
 ALPHA = 0.05
 GOOD, NARROW, BAD, FREE = "Conforme", "De justesse", "Hors limite", "Sans limite"
 
 
 class Analysis:
-    """Modèles d'une étude entièrement mesurée."""
+    """Modèles d'une étude dont chaque essai est mesuré ou déclaré impossible."""
 
     def __init__(self, study: dict[str, Any]) -> None:
         table = runs_table(study)
         empty = [
-            index + 1 for index, run in enumerate(study["runs"]) if any(v is None for v in run["values"])
+            index + 1 for index, run in enumerate(study["runs"]) if not is_done(run)
         ]
         if not study["runs"]:
             raise UserError("Choisissez d'abord un plan, puis saisissez les mesures.")
@@ -68,8 +69,14 @@ class Analysis:
         model = metadata.get("model") or {}
         for response in study["responses"]:
             name = response["name"]
+            count = int(table[name].notna().sum())
+            if count < 4:
+                raise UserError(f"« {name} » : il faut au moins quatre essais mesurés, il y en a {count}.")
             if table[name].nunique() < 2:
-                raise UserError(f"« {name} » : toutes les mesures sont identiques, il n'y a rien à analyser.")
+                advice = " Retirez-la dans « Décrire » pour analyser les autres." if len(study["responses"]) > 1 else ""
+                raise UserError(
+                    f"« {name} » : toutes les mesures sont identiques, il n'y a rien à analyser.{advice}"
+                )
             result = fit_doe_model(
                 coded,
                 response=name,
@@ -95,15 +102,33 @@ class Analysis:
                 },  # fmt: skip
             )
             diagnostic = compute_diagnostics(result, alpha=ALPHA)
-            conclusion = conclude(result, diagnostic, unit=response["unit"])
+            useful = response.get("useful")
+            useful = useful if useful and useful > 0 else None
+            conclusion = conclude(result, diagnostic, unit=response["unit"], useful=useful)
             self.can_simplify[name] = conclusion.simplified is not None
             if conclusion.simplified is not None and study["simplified"].get(name):
                 result = conclusion.simplified
                 diagnostic = compute_diagnostics(result, alpha=ALPHA)
-                conclusion = conclude(result, diagnostic, unit=response["unit"])
+                conclusion = conclude(result, diagnostic, unit=response["unit"], useful=useful)
+            self._explain_missing(conclusion, result, count)
             self.models[name] = result
             self.diagnostics[name] = diagnostic
             self.conclusions[name] = conclusion
+
+    def _explain_missing(self, conclusion: Any, result: Any, count: int) -> None:
+        """Dit ce que coûtent les essais sans mesure."""
+        absent = len(self.table) - count
+        if not absent:
+            return
+        text = (
+            "Un essai n'a pas de mesure" if absent == 1 else f"{absent} essais n'ont pas de mesure"
+        ) + f" sur {len(self.table)}."
+        if result.dropped_terms:
+            text += " Certains effets ne peuvent plus être calculés : refaites ces essais si c'est possible."
+        if conclusion.confidence == RELIABLE:
+            conclusion.confidence_reasons = []
+            conclusion.confidence = CAREFUL
+        conclusion.confidence_reasons.append(text)
 
     # Les écrans, dans l'ordre de l'analyse ---------------------------------------------
 
@@ -120,7 +145,7 @@ class Analysis:
                     "confidence": conclusion.confidence,
                     "reasons": conclusion.confidence_reasons,
                     "findings": conclusion.findings,
-                    "not_seen": conclusion.not_seen,
+                    "unseen": conclusion.unseen,
                     "interactions": conclusion.interactions,
                     "next_step": conclusion.next_step,
                     "ranking": conclusion.ranking,
@@ -129,6 +154,8 @@ class Analysis:
                 "can_simplify": self.can_simplify[response],
                 "anova": self._anova(response),
                 "effects": {
+                    "useful": conclusion.useful,
+                    "sizes": self._sizes(response),
                     "pareto": _figure(pareto_standardized_effects(result, ALPHA), self._labels()),
                     "main": _figure(
                         main_effects_plot(self.table, self.factors, response, model_result=result)
@@ -196,9 +223,26 @@ class Analysis:
             "s": fit.get("RMSE"),
             "n": fit.get("N"),
             "lack_of_fit": lack[["Source", "Somme_carres", "DDL", "F", "p"]].to_dict("records"),
+            "shared": sum(len(term) > 1 for term in result.terms),
+            "alpha": ALPHA,
             "warnings": result.warnings,
             "dropped": result.dropped_terms,
         }
+
+    def _sizes(self, response: str) -> list[dict[str, Any]]:
+        """Taille de chaque effet, du plus grand au plus petit."""
+        items = sorted(self.conclusions[response].sizes, key=lambda item: -item.size)
+        return [
+            {
+                "factor": item.factor,
+                "size": item.size,
+                "low": item.low,
+                "high": item.high,
+                "demonstrated": item.demonstrated,
+                "verdict": item.verdict,
+            }
+            for item in items
+        ]
 
     @staticmethod
     def _term_source(term: tuple[str, ...]) -> str:
@@ -268,8 +312,8 @@ class Analysis:
             "tests": diagnostic.tests.to_dict("records"),
             "messages": diagnostic.messages,
             "runs": [
-                {"run": index + 1, "observed": seen, "predicted": guess, "gap": _tidy(seen - guess, seen)}
-                for index, (seen, guess) in enumerate(zip(observed, fitted))
+                {"run": int(run), "observed": seen, "predicted": guess, "gap": _tidy(seen - guess, seen)}
+                for run, seen, guess in zip(result.clean_original["RunOrder"], observed, fitted)
             ],
         }
 

@@ -17,6 +17,17 @@ from .interactions import (
     mains_mixed_with_pairs,
 )
 from .modeling import DOEModelResult, Term, _plain_term, _term_p_values, fit_doe_model
+from .usefulness import (
+    EXCLUDED,
+    LIKELY_SMALL,
+    LIKELY_USEFUL,
+    OPEN,
+    TOO_SMALL,
+    EffectSize,
+    effect_size,
+    judge,
+    middle_settings,
+)
 
 RELIABLE = "Fiable"
 CAREFUL = "À prendre avec prudence"
@@ -37,14 +48,14 @@ class Conclusion:
     simplified: DOEModelResult | None = None
     # Termes démontrés, ou ``None`` si les essais ne permettent pas d'en juger.
     demonstrated: set[Term] | None = None
+    # Taille de chaque effet, comparée à l'écart qui compte s'il est donné.
+    sizes: list[EffectSize] = field(default_factory=list)
+    useful: float | None = None
+    # Ce qu'on peut dire des réglages sans effet démontré.
+    unseen: list[str] = field(default_factory=list)
 
     def sentences(self) -> list[str]:
-        hidden = (
-            [f"Aucun effet visible pour : {', '.join(self.not_seen)}. Cela ne prouve pas qu'il n'y en a aucun."]
-            if self.not_seen
-            else []
-        )
-        return [*self.findings, *self.interactions, *hidden]
+        return [*self.findings, *self.interactions, *self.unseen]
 
 
 def french_number(value: float, digits: int = 3) -> str:
@@ -100,19 +111,13 @@ def _same_term(label: str, term: Term) -> bool:
 
 def _mean_change(result: DOEModelResult, factor: str) -> tuple[float, object, object]:
     """Écart de réponse quand un facteur traverse sa plage, les autres restant au milieu."""
-    middle: dict[str, object] = {}
-    for name in result.factors:
-        if name in result.categorical_factors:
-            middle[name] = result.clean_original[name].mode().iloc[0]
-        else:
-            low, high = result.physical_domain(name)
-            middle[name] = (float(low) + float(high)) / 2
+    middle = middle_settings(result, factor)
     if factor in result.categorical_factors:
         levels = sorted(result.clean_original[factor].unique().tolist(), key=str)
     else:
         levels = [float(value) for value in result.physical_domain(factor)]
-    frame = pd.DataFrame([{**middle, factor: level} for level in levels])
-    means = result.predict_physical(frame)["mean"].to_numpy()
+    frame = pd.DataFrame([{**row, factor: level} for level in levels for row in middle])
+    means = result.predict_physical(frame)["mean"].to_numpy().reshape(len(levels), -1).mean(axis=1)
     if factor in result.categorical_factors:
         first, last = int(means.argmin()), int(means.argmax())
         return float(means[last] - means[first]), levels[first], levels[last]
@@ -126,28 +131,72 @@ def _describe(
     unit: str,
     factor_unit: str,
     strongest: float,
+    judged: EffectSize,
+    useful: float | None,
 ) -> str:
     change, start, end = _mean_change(result, factor)
     # Un effet démontré peut rester négligeable en atelier : on le dit.
-    counts = "compte" if abs(change) >= 0.15 * strongest else "a un effet faible"
+    counts = "compte" if useful or abs(change) >= 0.15 * strongest else "a un effet faible"
+    remark = ""
+    if useful:
+        limit = _with_unit(french_number(useful), unit)
+        largest = _with_unit(french_number(judged.high), unit)
+        if judged.verdict == TOO_SMALL:
+            counts = "a un effet réel, mais trop faible pour compter"
+            remark = f" Au plus {largest}, sous votre seuil de {limit}."
+        elif judged.verdict == LIKELY_SMALL:
+            counts = "a un effet réel, sans doute trop faible pour compter"
+            remark = f" Votre seuil est de {limit}."
+            if np.isfinite(judged.high):
+                remark += f" L'effet pourrait atteindre {largest}."
+        elif judged.verdict == LIKELY_USEFUL and np.isfinite(judged.low):
+            remark = f" Avec l'incertitude, l'effet peut aussi être sous votre seuil de {limit}."
     size = _with_unit(french_number(abs(change)), unit)
     if factor in result.categorical_factors:
-        return f"{factor} {counts} : {result.response} est plus élevé de {size} avec {end} qu'avec {start}."
+        return f"{factor} {counts} : {result.response} est plus élevé de {size} avec {end} qu'avec {start}.{remark}"
     move = f"de {french_number(start, 4)} à {_with_unit(french_number(end, 4), factor_unit)}"
     curved = (factor, factor) in visible
     crossed = any(factor in term and len(set(term)) > 1 for term in visible)
     if (factor,) not in visible and (curved or crossed):
-        text = f"{factor} compte, mais pas de façon régulière"
-        return text + (
-            " : la réponse suit une courbe sur sa plage."
-            if curved
-            else " : son effet dépend d'un autre réglage."
-        )
+        small = judged.verdict in {TOO_SMALL, LIKELY_SMALL}
+        text = f"{factor} {counts}" + (" : " if small else ", mais pas de façon régulière : ")
+        reason = "la réponse suit une courbe sur sa plage." if curved else "son effet dépend d'un autre réglage."
+        return text + reason + remark
     verb = "augmente" if change > 0 else "diminue"
     text = f"{factor} {counts} : passer {move} {verb} {result.response} de {size} en moyenne"
     if curved:
         text += ", en suivant une courbe"
-    return text + "."
+    return text + "." + remark
+
+
+def _unseen(
+    names: list[str], sizes: dict[str, EffectSize], unit: str, useful: float | None
+) -> list[str]:
+    """Une absence d'effet visible n'est pas une preuve, sauf si l'incertitude reste sous le seuil."""
+    if not names:
+        return []
+    if not useful:
+        return [f"Aucun effet visible pour : {', '.join(names)}. Cela ne prouve pas qu'il n'y en a aucun."]
+    limit = _with_unit(french_number(useful), unit)
+    excluded = [name for name in names if sizes[name].verdict == EXCLUDED]
+    unsure = [
+        f"{name} (jusqu'à {_with_unit(french_number(sizes[name].high), unit)})"
+        if np.isfinite(sizes[name].high) and sizes[name].high >= useful
+        else name
+        for name in names
+        if name not in excluded
+    ]
+    sentences = []
+    if excluded:
+        sentences.append(
+            f"Aucun effet utile pour : {', '.join(excluded)}. En moyenne, il reste sous votre seuil de {limit}."
+        )
+    if unsure:
+        sentences.append(
+            f"Aucun effet visible pour : {', '.join(unsure)}. Un effet au-dessus de votre seuil de {limit} "
+            "n'est pas exclu."
+        )
+    return sentences
 
 
 def conclude(
@@ -156,8 +205,15 @@ def conclude(
     *,
     unit: str = "",
     interactions: list[InteractionPair] | None = None,
+    useful: float | None = None,
 ) -> Conclusion:
-    """Résume une analyse : ce qui compte, la confiance à lui accorder et l'étape suivante."""
+    """Résume une analyse : ce qui compte, la confiance à lui accorder et l'étape suivante.
+
+    ``useful`` est le plus petit écart qui compte pour l'utilisateur, dans l'unité de la réponse.
+    Il ne change jamais ce qui est démontré, seulement ce qui mérite qu'on s'en occupe.
+    """
+    if useful is not None and not (np.isfinite(useful) and useful > 0):
+        raise ValueError("L'écart qui compte doit être un nombre plus grand que 0.")
     if result.config.mixture_factors:
         raise ValueError("Les conclusions automatiques ne couvrent pas encore les mélanges.")
     if interactions is None:
@@ -185,6 +241,12 @@ def conclude(
     active = [factor for factor in result.factors if any(factor in term for term in visible)]
     active.sort(key=lambda factor: -abs(_mean_change(result, factor)[0]))
     strongest = max((abs(_mean_change(result, factor)[0]) for factor in active), default=0.0)
+    curved, mixed = _is_curved(result), mains_mixed_with_pairs(result)
+    sizes = {factor: effect_size(result, factor, visible) for factor in result.factors}
+    if useful:
+        for size in sizes.values():
+            # Une interaction confondue ou une courbe absente du modèle peut cacher un effet.
+            size.verdict = judge(size, useful, can_exclude=not (curved or mixed))
     findings = [
         _describe(
             result,
@@ -193,6 +255,8 @@ def conclude(
             unit,
             str(result.factor_metadata.get(factor, {}).get("unit") or ""),
             strongest,
+            sizes[factor],
+            useful,
         )
         for factor in active
     ]
@@ -209,10 +273,25 @@ def conclude(
     simplified = _simplified(result, visible)
     outliers = _outliers(result, diagnostic)
     reasons, stop = _doubts(result, outliers, bool(active), simplified is not None)
-    if active and mains_mixed_with_pairs(result):
+    if active and mixed:
         reasons.append(
             "Ce plan suppose que les facteurs n'interagissent pas : une forte interaction peut imiter "
             "l'effet d'un réglage."
+        )
+    if useful and not active and not hinted and not outliers and all(
+        size.verdict == EXCLUDED for size in sizes.values()
+    ):
+        limit = _with_unit(french_number(useful), unit)
+        return Conclusion(
+            RELIABLE,
+            [f"Les essais sont assez précis pour voir un effet de {limit}, et il n'y en a pas."],
+            [f"Aucun réglage ne change {result.response} d'au moins {limit} en moyenne dans les plages essayées."],
+            [],
+            [],
+            "Gardez les réglages les moins chers ou les plus rapides, ou élargissez les plages.",
+            demonstrated=visible,
+            sizes=list(sizes.values()),
+            useful=useful,
         )
     if stop:
         confidence = UNUSABLE
@@ -226,16 +305,27 @@ def conclude(
         reasons.append(_hard_precision(result, unseen_hard))
     if not active:
         findings = ["Aucun réglage n'a d'effet démontré sur les essais réalisés."]
+    next_step = _next_step(result, active, bool(unclear), curved, stop, simplified is None, bool(outliers))
+    if active and not outliers and all(
+        sizes[name].verdict in {TOO_SMALL, LIKELY_SMALL} for name in active
+    ) and not any(sizes[name].verdict == OPEN for name in not_seen):
+        next_step = (
+            "Aucun effet démontré n'atteint votre seuil : choisissez surtout les réglages les moins chers "
+            "ou les plus rapides, puis confirmez par trois essais."
+        )
     return Conclusion(
         confidence,
         reasons,
         findings,
         not_seen if active else [],
         clear,
-        _next_step(result, active, bool(unclear), _is_curved(result), stop, simplified is None, bool(outliers)),
+        next_step,
         active,
         simplified,
         visible,
+        list(sizes.values()),
+        useful,
+        _unseen(not_seen, sizes, unit, useful) if active or useful else [],
     )
 
 

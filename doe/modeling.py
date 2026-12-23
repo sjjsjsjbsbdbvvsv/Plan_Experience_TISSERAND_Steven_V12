@@ -137,6 +137,32 @@ class DOEModelResult:
                 matrix[:, index] = 0.0
         return matrix
 
+    @property
+    def has_curved_scale(self) -> bool:
+        """Vrai si la réponse a été transformée : un écart n'a alors plus d'intervalle simple."""
+        return self.transform not in _LINEAR_TRANSFORMS
+
+    def physical_matrix(self, frame: pd.DataFrame) -> np.ndarray:
+        """Lignes de la matrice du modèle pour des réglages en unités atelier."""
+        return self._model_matrix(self._to_internal_prediction_frame(self.physical_to_model(frame)))
+
+    def mean_variance(self, exog: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Variance de ``exog·coefficients`` et ses degrés de liberté. NaN si l'erreur est inconnue."""
+        missing = np.full(len(exog), np.nan)
+        if self.split_plot is None:
+            if float(self.model.df_resid) <= 0 or self.config.deterministic:
+                return missing, missing
+            variance = np.einsum("ij,jk,ik->i", exog, self.covariance_sub, exog)
+            return variance * float(self.model.mse_resid), np.full(len(exog), float(self.model.df_resid))
+        errors = self.split_plot
+        if errors.mixed is not None:
+            return errors.mixed.variance(exog)
+        if errors.whole_df <= 0 or errors.sub_df <= 0:
+            return missing, missing
+        sub = np.einsum("ij,jk,ik->i", exog, self.covariance_sub, exog) * errors.sub_ms
+        whole = np.einsum("ij,jk,ik->i", exog, self.covariance_whole, exog) * errors.whole_ms
+        return sub + whole, _satterthwaite(sub, errors.sub_df, whole, errors.whole_df)
+
     def _prediction_summary(
         self, internal: pd.DataFrame, alpha: float, future_n: int = 1
     ) -> pd.DataFrame:
@@ -586,7 +612,9 @@ def fit_doe_model(
     if missing:
         raise ValueError(f"Colonnes manquantes : {', '.join(missing)}")
 
-    clean_original = data[required].copy()
+    # Le numéro d'essai suit les données : il reste juste quand un essai manque.
+    kept_columns = [*required, *(["RunOrder"] if "RunOrder" in data and "RunOrder" not in required else [])]
+    clean_original = data[kept_columns].copy()
     for name in (response, *quantitative, *config.covariates):
         clean_original[name] = pd.to_numeric(clean_original[name], errors="coerce")
     clean_original = clean_original.dropna().reset_index(drop=True)

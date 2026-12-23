@@ -88,7 +88,11 @@ def blank_factor() -> dict[str, Any]:
 
 
 def blank_response() -> dict[str, Any]:
-    return {"name": "", "unit": "", "goal": "minimize", "limit": None, "target": None, "tolerance": None}
+    return {
+        "name": "", "unit": "", "goal": "minimize", "limit": None, "target": None, "tolerance": None,
+        # Plus petit écart qui compte pour l'utilisateur. Facultatif.
+        "useful": None,
+    }  # fmt: skip
 
 
 def blank_study() -> dict[str, Any]:
@@ -158,6 +162,7 @@ def clean_description(study: dict[str, Any], sent: dict[str, Any]) -> dict[str, 
                     "tolerance": number(item.get("tolerance"), f"{label}, tolérance", False)
                     if goal == "target"
                     else None,
+                    "useful": number(item.get("useful"), f"{label}, écart qui compte", False),
                 }
             )
     if "needs" in sent:
@@ -212,6 +217,8 @@ def missing_items(study: dict[str, Any]) -> list[dict[str, str]]:
                 add(f"responses.{index}.target", f"{label} : donnez la valeur visée.")
             if not response["tolerance"] or response["tolerance"] <= 0:
                 add(f"responses.{index}.tolerance", f"{label} : donnez une tolérance plus grande que 0.")
+        if response.get("useful") is not None and response["useful"] <= 0:
+            add(f"responses.{index}.useful", f"{label} : l'écart qui compte doit être plus grand que 0.")
     if not study["factors"]:
         add("factors", "Ajoutez au moins un réglage.")
     if not study["responses"]:
@@ -287,12 +294,35 @@ def apply_option(study: dict[str, Any], option: PlanOption) -> None:
             "plot": int(row["WholePlot"]) if "WholePlot" in table else None,
             "settings": [_plain(row[name]) for name in names],
             "values": [None] * len(study["responses"]),
+            "skipped": False,
             "note": "",
         }
         for _, row in table.iterrows()
     ]
     study["simplified"] = {}
     study["confirmation"] = None
+
+
+def is_done(run: dict[str, Any]) -> bool:
+    """Un essai est traité s'il est mesuré, ou si l'utilisateur a dit qu'il ne le sera pas."""
+    return bool(run.get("skipped")) or all(value is not None for value in run["values"])
+
+
+def match_values(study: dict[str, Any], old: dict[str, Any]) -> bool:
+    """Garde chaque mesure avec sa colonne quand la liste des mesures change. Vrai si une colonne est perdue."""
+    names = [item["name"] for item in old["responses"]]
+    places = [names.index(item["name"]) if item["name"] in names else None for item in study["responses"]]
+    lost = any(
+        run["values"][place] is not None
+        for run in old["runs"]
+        for place in range(len(names))
+        if place not in places
+    )
+    for run in study["runs"]:
+        run["values"] = [None if place is None else run["values"][place] for place in places]
+        if None in places:
+            run["skipped"] = False
+    return lost
 
 
 def has_measurements(study: dict[str, Any]) -> bool:
@@ -371,6 +401,8 @@ def import_values(study: dict[str, Any], imported: pd.DataFrame) -> tuple[dict[s
                     {"run": index + 1, "name": name, "before": run["values"][position], "after": value}
                 )
                 run["values"][position] = value
+        if all(value is not None for value in run["values"]):
+            run["skipped"] = False
         note = merged.loc[index, OBSERVATION_COLUMN]
         run["note"] = "" if pd.isna(note) else str(note)
     return result, changes
@@ -414,6 +446,22 @@ def safe_name(title: str) -> str:
     """Nom de fichier accepté par Windows."""
     name = " ".join(re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", title).split())[:60].strip(" .")
     return f"Étude {name}" if re.fullmatch(r"(?i)(con|prn|aux|nul|com\d|lpt\d)(\..*)?", name) else name or "Étude"
+
+
+def _check_shape(study: dict[str, Any]) -> None:
+    """Refuse un fichier dont les parties ne vont pas ensemble."""
+    for factor in study["factors"]:
+        _ = [factor[key] for key in blank_factor()]
+    for response in study["responses"]:
+        response.setdefault("useful", None)
+        _ = [response[key] for key in blank_response()]
+    if study["runs"] and not study["plan"]["metadata"]:
+        raise ValueError("Plan absent")
+    for run in study["runs"]:
+        if len(run["settings"]) != len(study["factors"]) or len(run["values"]) != len(study["responses"]):
+            raise ValueError("Essai incomplet")
+        if any(value is not None and not isinstance(value, (int, float)) for value in run["values"]):
+            raise ValueError("Mesure illisible")
 
 
 class Library:
@@ -464,10 +512,12 @@ class Library:
             study = json.loads(self.path(name).read_text(encoding="utf-8"))
             if int(study["format"]) > FORMAT:
                 raise UserError("Cette étude vient d'une version plus récente du logiciel.")
-            return {**blank_study(), **study}
+            study = {**blank_study(), **study}
+            _check_shape(study)
+            return study
         except UserError:
             raise
-        except (OSError, ValueError, KeyError, TypeError) as error:
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
             raise UserError(f"Le fichier de cette étude est illisible : {self.path(name)}") from error
 
     def listing(self) -> list[dict[str, Any]]:
@@ -476,7 +526,7 @@ class Library:
             try:
                 study = self.load(path.name)
                 changed = path.stat().st_mtime
-                done = sum(all(value is not None for value in run["values"]) for run in study["runs"])
+                done = sum(map(is_done, study["runs"]))
                 items.append(
                     {
                         "file": path.name,
@@ -488,6 +538,7 @@ class Library:
                         "date": datetime.fromtimestamp(changed).strftime("%d/%m/%Y"),
                     }
                 )
-            except (UserError, OSError, KeyError, TypeError):
-                continue
-        return sorted(items, key=lambda item: -item["changed"])
+            except (UserError, OSError):
+                # Une étude abîmée reste visible : sinon elle semblerait avoir disparu.
+                items.append({"file": path.name, "name": path.name.removesuffix(EXTENSION), "damaged": True})
+        return sorted(items, key=lambda item: -item.get("changed", 0))

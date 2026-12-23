@@ -75,7 +75,7 @@ class Session:
     def state(self) -> dict[str, Any]:
         if self.study is None:
             return {"study": None, "version": VERSION}
-        done = [all(value is not None for value in run["values"]) for run in self.study["runs"]]
+        done = [study_tools.is_done(run) for run in self.study["runs"]]
         return {
             "version": VERSION,
             "study": self.study,
@@ -126,7 +126,10 @@ class Session:
 
         plan_lost = bool(old["runs"]) and identity(old) != identity(study)
         columns_changed = bool(old["runs"]) and len(old["responses"]) != len(study["responses"])
-        if (plan_lost or columns_changed) and study_tools.has_measurements(old) and not confirmed:
+        values_lost = plan_lost and study_tools.has_measurements(old)
+        if columns_changed and not plan_lost:
+            values_lost = study_tools.match_values(study, old)
+        if values_lost and not confirmed:
             return {
                 "confirm": "Ce changement efface les mesures déjà saisies, car elles ne correspondraient "
                 "plus au plan. Vous pourrez revenir en arrière avec « Annuler »."
@@ -134,9 +137,6 @@ class Session:
         if plan_lost:
             study.update(plan=None, runs=[], simplified={}, confirmation=None)
         elif columns_changed:
-            count = len(study["responses"])
-            for run in study["runs"]:
-                run["values"] = [None] * count
             study.update(simplified={}, confirmation=None)
         if [r["name"] for r in old["responses"]] != [r["name"] for r in study["responses"]]:
             study.update(simplified={}, confirmation=None)
@@ -190,21 +190,25 @@ class Session:
         return self._change(study)
 
     def do_measure(
-        self, run: int, values: list[Any], note: str = "", confirmed: bool = False
+        self, run: int, values: list[Any], note: str = "", confirmed: bool = False, skipped: bool = False
     ) -> dict[str, Any]:
+        """Enregistre un essai. ``skipped`` accepte qu'il manque des mesures : pièce cassée, essai impossible."""
         study = copy.deepcopy(self._current())
         if not 0 <= int(run) < len(study["runs"]) or len(values) != len(study["responses"]):
             raise UserError("Cet essai n'existe pas dans le plan.")
         cleaned = [
-            study_tools.number(value, f"Essai {int(run) + 1}, {response['name']}")
+            study_tools.number(value, f"Essai {int(run) + 1}, {response['name']}", not skipped)
             for value, response in zip(values, study["responses"])
         ]
         if not confirmed:
             for position, value in enumerate(cleaned):
+                if value is None:
+                    continue
                 warning = study_tools.unusual_value(study, int(run), position, value)
                 if warning:
                     return {"warning": warning}
         study["runs"][int(run)]["values"] = cleaned
+        study["runs"][int(run)]["skipped"] = any(value is None for value in cleaned)
         study["runs"][int(run)]["note"] = " ".join(str(note).split())[:300]
         study["confirmation"] = None
         return self._change(study)

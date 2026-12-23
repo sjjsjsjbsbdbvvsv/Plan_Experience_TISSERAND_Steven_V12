@@ -50,6 +50,7 @@ from .report_charts import (
     with_unit,
 )
 from .report_theme import ReportTheme, printable
+from .usefulness import LIKELY_SMALL, TOO_SMALL
 
 MARGIN = 1.6 * cm
 WIDTH = A4[0] - 2 * MARGIN
@@ -365,7 +366,7 @@ def _quality_step(
         if not flagged.empty:
             table = pd.DataFrame(
                 {
-                    "Essai (ligne)": flagged["Observation"],
+                    "Essai": _run_numbers(result, flagged["Observation"]),
                     "Mesuré": flagged["Valeur_observee"],
                     "Calculé": flagged["Valeur_ajustee"],
                     "Écart standardisé": flagged["Residu_standardise"],
@@ -409,12 +410,7 @@ def _effects_step(
         )
     )
     parts += write.bullets(findings[1:])
-    if conclusion.not_seen:
-        parts += write.bullets(
-            [
-                f"Aucun effet visible pour : {', '.join(conclusion.not_seen)}. Cela ne prouve pas qu'il n'y en a aucun."
-            ]
-        )
+    parts += write.bullets(conclusion.unseen)
     if not interactions:
         return parts
 
@@ -648,6 +644,14 @@ def _prediction_step(
 # --- Assemblage --------------------------------------------------------------------------------
 
 
+def _run_numbers(result: DOEModelResult, lines: pd.Series) -> list[int]:
+    """Numéro d'essai de chaque ligne analysée : il diffère de la ligne quand un essai manque."""
+    data = result.clean_original
+    if "RunOrder" not in data:
+        return lines.astype(int).tolist()
+    return data["RunOrder"].iloc[lines.astype(int) - 1].astype(int).tolist()
+
+
 def _summary(
     write: _Writer,
     models: dict[str, DOEModelResult],
@@ -659,10 +663,16 @@ def _summary(
         conclusion = conclusions.get(response)
         if conclusion is None:
             continue
-        if conclusion.ranking:
-            verb = "compte" if len(conclusion.ranking) == 1 else "comptent"
-            text = f"{response} : {_listed(conclusion.ranking)} {verb}"
-            text += ", du plus fort au plus faible" if len(conclusion.ranking) > 1 else ""
+        small = {size.factor for size in conclusion.sizes if size.verdict in {TOO_SMALL, LIKELY_SMALL}}
+        counting = [name for name in conclusion.ranking if name not in small]
+        if counting:
+            verb = "compte" if len(counting) == 1 else "comptent"
+            text = f"{response} : {_listed(counting)} {verb}"
+            text += ", du plus fort au plus faible" if len(counting) > 1 else ""
+        elif small:
+            text = f"{response} : aucun effet démontré n'atteint l'écart qui compte"
+        elif conclusion.useful and conclusion.confidence != UNUSABLE:
+            text = f"{response} : aucun réglage n'a d'effet utile"
         else:
             text = f"{response} : aucun effet démontré"
         sentences.append(f"{text} (confiance : {conclusion.confidence.lower()}).")

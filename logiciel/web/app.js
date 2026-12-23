@@ -102,7 +102,7 @@ HTML.accueil = async () => {
   const list = home.studies;
   return `<section class="hero"><div><h1>Trouvez le bon réglage en peu d'essais</h1><p>Décrivez ce que vous réglez et ce que vous mesurez. Le logiciel choisit le plan, puis vous guide de l'ANOVA jusqu'à la prédiction.</p>
 <div class="row"><button class="go" data-new="blank">Nouvelle étude</button><button data-new="example">Voir une étude terminée</button></div></div>${CUBE}</section>
-<div class="pg"><div class="stack"><h2>Mes études</h2>${list.length ? `<div class="list">${list.map(s => `<button data-open="${esc(s.file)}"><span><b>${esc(s.name)}</b><span class="s">${esc(s.purpose)}</span></span><span>${s.total ? `${s.done} essai${s.done > 1 ? "s" : ""} sur ${s.total}<span class="prog"><u data-w="${s.done / s.total}"></u></span>` : "Plan à choisir"}</span><span class="s">${esc(s.date)}</span></button>`).join("")}</div>` : `<p class="lead">Aucune étude pour l'instant. « Voir une étude terminée » ouvre de vraies mesures d'injection plastique, publiées par des chercheurs.</p>`}</div>
+<div class="pg"><div class="stack"><h2>Mes études</h2>${list.length ? `<div class="list">${list.map(s => s.damaged ? `<div class="broken"><b>${esc(s.name)}</b><span class="s">Fichier abîmé : le logiciel ne peut pas l'ouvrir. Il est toujours dans le dossier « Études ».</span></div>` : `<button data-open="${esc(s.file)}"><span><b>${esc(s.name)}</b><span class="s">${esc(s.purpose)}</span></span><span>${s.total ? `${s.done} essai${s.done > 1 ? "s" : ""} sur ${s.total}<span class="prog"><u data-w="${s.done / s.total}"></u></span>` : "Plan à choisir"}</span><span class="s">${esc(s.date)}</span></button>`).join("")}</div>` : `<p class="lead">Aucune étude pour l'instant. « Voir une étude terminée » ouvre de vraies mesures d'injection plastique, publiées par des chercheurs.</p>`}</div>
 <p class="s">Vos études sont dans ${esc(home.folder)}. <button class="link" data-show="folder">Ouvrir le dossier</button></p></div>`;
 };
 AFTER.accueil = () => $$("[data-w]").forEach(e => e.style.width = 100 * e.dataset.w + "%");
@@ -119,7 +119,8 @@ ${S.source ? `<p class="s">Mesures publiées : ${esc(S.source.text)}. ${esc(S.so
 <fieldset><legend>Que mesurez-vous ?</legend>${S.responses.map((r, i) => `<div class="item rep">${field("Mesure", `responses.${i}.name`, r.name)}${field("Unité", `responses.${i}.unit`, r.unit)}
 <label>Vous voulez<select data-f="responses.${i}.goal">${[["minimize", "La plus petite valeur"], ["maximize", "La plus grande valeur"], ["target", "Une valeur précise"]].map(([v, t]) => `<option value="${v}" ${r.goal === v ? "selected" : ""}>${t}</option>`).join("")}</select></label>
 ${r.goal === "target" ? field("Valeur visée", `responses.${i}.target`, r.target, NUM) + field("Tolérance ±", `responses.${i}.tolerance`, r.tolerance, NUM) : `<div class="wide">${field(r.goal === "minimize" ? "Au plus (facultatif)" : "Au moins (facultatif)", `responses.${i}.limit`, r.limit, NUM)}</div>`}
-<button data-del="responses.${i}" ${S.responses.length < 2 ? "disabled" : ""} aria-label="Retirer la mesure ${i + 1}">Retirer</button></div>`).join("")}<div><button data-add="responses" ${S.responses.length > 5 ? "disabled" : ""}>Ajouter une mesure</button></div></fieldset>
+<button data-del="responses.${i}" ${S.responses.length < 2 ? "disabled" : ""} aria-label="Retirer la mesure ${i + 1}">Retirer</button>
+<div class="foot useful">${field(`Écart qui compte pour vous${r.unit ? `, en ${esc(r.unit)}` : ""} (facultatif)`, `responses.${i}.useful`, r.useful, NUM)}<p class="s">En dessous de cet écart, un effet ne changerait rien pour vous. Le logiciel dira alors si un effet prouvé vaut la peine d'agir.</p></div></div>`).join("")}<div><button data-add="responses" ${S.responses.length > 5 ? "disabled" : ""}>Ajouter une mesure</button></div></fieldset>
 <fieldset><legend>Que pouvez-vous régler ?</legend>${S.factors.map((q, i) => `<div class="item">${field("Réglage", `factors.${i}.name`, q.name)}<label>Type<select data-f="factors.${i}.kind"><option value="quantitative">Un nombre</option><option value="categorical" ${q.kind === "categorical" ? "selected" : ""}>Un choix</option></select></label>
 ${q.kind === "categorical" ? `<div class="wide">${field("Choix possibles, séparés par des virgules", `factors.${i}.levels`, Array.isArray(q.levels) ? q.levels.join(", ") : q.levels)}</div><span></span>` : field("Minimum", `factors.${i}.low`, q.low, NUM) + field("Maximum", `factors.${i}.high`, q.high, NUM) + field("Unité", `factors.${i}.unit`, q.unit)}
 <button data-del="factors.${i}" ${S.factors.length < 2 ? "disabled" : ""} aria-label="Retirer le réglage ${i + 1}">Retirer</button><label class="check foot"><input type="checkbox" data-f="factors.${i}.hard" ${q.hard ? "checked" : ""}>Long ou difficile à changer</label></div>`).join("")}<div><button data-add="factors" ${S.factors.length > 11 ? "disabled" : ""}>Ajouter un réglage</button></div></fieldset>
@@ -175,21 +176,21 @@ function cube(points) {
 }
 
 /* Essais ----------------------------------------------------------------- */
-const full = r => r.values.every(v => v != null);
+const full = r => r.skipped || r.values.every(v => v != null);
 function firstEmpty() { const i = state.study?.runs.findIndex(r => !full(r)); cur = i > 0 ? i : 0; warned = null; }
 function runsTable() {
   const S = state.study;
-  return `<div class="scroll"><table><thead><tr><th>Essai</th>${S.factors.map(q => `<th>${esc(q.name)}${q.unit ? `<br>${esc(q.unit)}` : ""}</th>`).join("")}${S.responses.map(r => `<th>${esc(r.name)}${r.unit ? `<br>${esc(r.unit)}` : ""}</th>`).join("")}</tr></thead><tbody>${S.runs.map((r, i) => `<tr class="${i === cur ? "on" : ""}"><td>${i + 1}${r.note ? ` <span title="${esc(r.note)}">✎</span>` : ""}</td>${r.settings.map(v => `<td>${esc(exact(v))}</td>`).join("")}${r.values.map(v => `<td><b>${esc(exact(v))}</b></td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+  return `<div class="scroll"><table><thead><tr><th>Essai</th>${S.factors.map(q => `<th>${esc(q.name)}${q.unit ? `<br>${esc(q.unit)}` : ""}</th>`).join("")}${S.responses.map(r => `<th>${esc(r.name)}${r.unit ? `<br>${esc(r.unit)}` : ""}</th>`).join("")}</tr></thead><tbody>${S.runs.map((r, i) => `<tr class="${i === cur ? "on" : ""}"><td>${i + 1}${r.note ? ` <span title="${esc(r.note)}">✎</span>` : ""}</td>${r.settings.map(v => `<td>${esc(exact(v))}</td>`).join("")}${r.values.map(v => `<td>${v == null && r.skipped ? '<span class="s">manquante</span>' : `<b>${esc(exact(v))}</b>`}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
 }
 HTML.essais = async () => {
   const S = state.study, n = S.runs.length;
   if (!n) return `<div class="pg"><div class="empty"><h1>Pas encore de feuille d'essais</h1><p class="lead">Choisissez d'abord un plan : il fixe les réglages de chaque essai.</p><button class="go" data-go="plan">Choisir un plan</button></div></div>`;
   const r = S.runs[cur], before = S.runs[cur - 1], left = n - state.done, group = r.plot != null && before && before.plot !== r.plot, hard = S.factors.filter(q => q.hard).map(q => q.name);
-  return `<div class="pg"><div class="row" style="justify-content:space-between"><h1>Essai ${cur + 1} sur ${n}</h1><span class="s">${left ? `${left} à faire${S.needs.minutes ? `, environ ${duration(left * S.needs.minutes)}` : ""}` : "Tous les essais sont mesurés"}</span></div>
+  return `<div class="pg"><div class="row" style="justify-content:space-between"><h1>Essai ${cur + 1} sur ${n}</h1><span class="s">${left ? `${left} à faire${S.needs.minutes ? `, environ ${duration(left * S.needs.minutes)}` : ""}` : S.runs.some(q => q.skipped) ? "Tous les essais sont traités" : "Tous les essais sont mesurés"}</span></div>
 <div class="two"><form class="run" id="run"><dl>${S.factors.map((q, i) => { const moved = before && before.settings[i] !== r.settings[i]; return `<div><dt>${esc(q.name)}${moved ? `<em>${q.kind === "categorical" ? "Changer" : r.settings[i] > before.settings[i] ? "Augmenter" : "Baisser"}, était à ${esc(exact(before.settings[i]))}</em>` : ""}</dt><dd>${esc(exact(r.settings[i]))}<small>${unit(q.unit)}</small></dd></div>`; }).join("")}</dl>${group && hard.length ? `<p class="group">Nouveau groupe : refaites entièrement le réglage de ${esc(names(hard))}, même si la valeur est la même. L'analyse en dépend.</p>` : ""}
 <div class="two" style="gap:14px">${S.responses.map((q, i) => `<label>${esc(q.name)}${q.unit ? ` (${esc(q.unit)})` : ""}<input class="val" data-v="${i}" ${NUM} autocomplete="off" value="${esc(exact(r.values[i]))}"></label>`).join("")}</div>
-<label>Remarque (facultatif)<input id="note" autocomplete="off" value="${esc(r.note)}"></label><p class="err" id="problem" role="alert" hidden></p><div><button class="go">${left > 1 || (left === 1 && full(r)) ? "Enregistrer et continuer" : "Enregistrer"}</button></div></form>
-<div class="stack"><div class="dots" role="group" aria-label="Aller à un essai">${S.runs.map((q, i) => `<button data-run="${i}" class="${full(q) ? "full" : ""}" ${i === cur ? 'aria-current="true"' : ""} aria-label="Essai ${i + 1}${full(q) ? ", mesuré" : ""}">${i + 1}</button>`).join("")}</div>
+<label>Remarque (facultatif)<input id="note" autocomplete="off" value="${esc(r.note)}"></label><p class="err" id="problem" role="alert" hidden></p><div><button class="go">${left > 1 || (left === 1 && full(r)) ? "Enregistrer et continuer" : "Enregistrer"}</button> <button type="button" id="skip">Essai impossible ou raté</button></div>${r.skipped ? '<p class="s">Cet essai est noté sans mesure complète. Vous pouvez encore la saisir.</p>' : ""}</form>
+<div class="stack"><div class="dots" role="group" aria-label="Aller à un essai">${S.runs.map((q, i) => `<button data-run="${i}" class="${q.skipped ? "full skip" : full(q) ? "full" : ""}" ${i === cur ? 'aria-current="true"' : ""} aria-label="Essai ${i + 1}${q.skipped ? ", sans mesure" : full(q) ? ", mesuré" : ""}">${i + 1}</button>`).join("")}</div>
 <div class="row"><button data-export="excel">Feuille Excel à remplir</button><button id="import">Importer un fichier</button><input type="file" id="file" accept=".xlsx,.csv" hidden></div>
 ${runsTable()}</div></div>
 <div class="row end"><span class="s">${S.plan.metadata.randomized ? "L'ordre est tiré au sort : une dérive de la machine ne fausse pas le résultat." : ""}</span><button class="${state.complete ? "go" : ""}" data-go="resultats" ${state.complete ? "" : "disabled"}>Voir les résultats</button></div></div>`;
@@ -217,17 +218,20 @@ ${body}
 <div class="row end">${step ? `<button data-step="${step - 1}">${STEPS[step - 1][1]}</button>` : "<span></span>"}${step < STEPS.length - 1 ? `<button class="go" data-step="${step + 1}">Continuer : ${STEPS[step + 1][1]}</button>` : '<button class="go" data-go="rapport">Créer le rapport</button>'}</div></div>`;
 };
 const badge = v => { const k = { "Effet prouvé": ["g", "✓"], "Piste à confirmer": ["o", "~"], "Réponse courbe": ["o", "~"] }[v]; return !v ? "" : `<span class="mark ${k ? k[0] : ""}" style="font-weight:600">${k ? `<i aria-hidden="true">${k[1]}</i>` : ""}${esc(v)}</span>`; };
+/* Pourquoi le logiciel retient parfois moins d'effets que Minitab. */
+const strict = (A, hint) => `<details class="more"><summary>Pourquoi ${hint.length > 1 ? "ces pistes ne sont pas retenues" : "cette piste n'est pas retenue"}, alors que p est sous ${f(A.alpha)} ?</summary><p>Minitab juge chaque effet séparément et ${hint.length > 1 ? "les" : "le"} marquerait comme significatif${hint.length > 1 ? "s" : ""}. Ce plan teste ${A.shared} interactions ou courbures à la fois : même si aucune n'existait, le hasard en ferait passer au moins une dans environ ${f(100 * (1 - (1 - A.alpha) ** A.shared), 2)} % des études.</p><p>Le logiciel partage donc ce risque : une interaction ou une courbure est prouvée si p est sous ${f(A.alpha / A.shared, 2)}. Les réglages seuls gardent le seuil de ${f(A.alpha)}. Une piste n'est pas rejetée : quelques essais de plus la confirmeraient ou non.</p></details>`;
 const names = l => l.length < 2 ? l.join("") : l.slice(0, -1).join(", ") + " et " + l.at(-1);
 const RESULT = {
   anova() {
     const A = report.anova, proved = A.rows.filter(r => r.verdict === "Effet prouvé"), hint = A.rows.filter(r => r.verdict === "Piste à confirmer");
     return `<h1>Quels effets sont prouvés ?</h1><p class="say">${proved.length ? `${proved.length} effet${proved.length > 1 ? "s sont prouvés" : " est prouvé"} : ${names(proved.map(r => esc(r.source)))}.` : "Aucun effet n'est prouvé avec ces essais."}</p>
 <div class="scroll"><table><thead><tr><th>Source</th><th>Part des écarts</th><th>F</th><th>Valeur p</th><th class="l">Lecture</th></tr></thead><tbody>${A.rows.map(r => `<tr><td>${esc(r.source)}</td><td>${share(r.share)}</td><td>${f(r.f)}</td><td>${pv(r.p)}</td><td class="l">${badge(r.verdict)}</td></tr>`).join("")}</tbody></table></div>
-${hint.length ? `<p class="lead">Les pistes à confirmer passent le seuil de 0,05, mais de justesse pour un plan qui teste plusieurs effets à la fois.</p>` : ""}`;
+${hint.length && !A.lenth && !A.deterministic ? strict(A, hint) : ""}`;
   },
   effets() {
     const c = report.summary;
-    return `<h1>Qu'est-ce qui compte, et de combien ?</h1><ul class="plain say">${c.findings.map(t => `<li>${esc(t)}</li>`).join("")}</ul>${c.not_seen.length ? `<p>Sans effet visible : ${esc(names(c.not_seen))}. Cela ne prouve pas qu'il n'y en a aucun.</p>` : ""}
+    return `<h1>Qu'est-ce qui compte, et de combien ?</h1><ul class="plain say">${c.findings.map(t => `<li>${esc(t)}</li>`).join("")}</ul>${c.unseen.map(t => `<p>${esc(t)}</p>`).join("")}
+${report.effects.useful && report.effects.sizes.length ? `<figure><h2>Prouvé, et assez grand pour vous ?</h2><div class="plot" data-plot="sizes"></div><figcaption>Le point est le plus grand changement obtenu en déplaçant ce réglage seul. La barre montre l'incertitude. À droite du trait orange, l'effet dépasse votre seuil de ${f(report.effects.useful)}${unit(state.study.responses[resp].unit)}.</figcaption></figure>` : ""}
 <figure><h2>Les effets, du plus grand au plus petit</h2><div class="plot" data-plot="pareto"></div><figcaption>Une barre qui dépasse le trait rouge est un effet trop grand pour venir du hasard.</figcaption></figure>
 <figure><h2>Comment chaque réglage agit</h2><div class="plot" data-plot="main"></div><figcaption>Pente forte, effet important. Les barres verticales montrent l'incertitude.</figcaption></figure>`;
   },
@@ -280,10 +284,14 @@ const DETAIL = {
     const A = report.anova;
     return `<h1>ANOVA détaillée</h1><p class="lead">F compare chaque effet au hasard. Plus F est grand, plus p est petit, plus l'effet est sûr.${A.lenth ? " Sans essai répété, l'erreur est estimée par la méthode de Lenth, à partir des petits effets." : ""}${A.split_plot ? " Un réglage est difficile à changer : l'analyse utilise deux erreurs, une pour lui et une pour les autres." : ""}</p>
 <div class="scroll"><table><thead><tr><th>Source</th><th>DDL</th><th>Somme des carrés</th><th>Carré moyen</th><th>F</th><th>Valeur p</th></tr></thead><tbody>${A.rows.map(r => `<tr><td>${esc(r.source)}</td><td>${f(r.df)}</td><td>${f(r.ss, 5)}</td><td>${f(r.ms, 5)}</td><td>${f(r.f, 5)}</td><td>${pv(r.p)}</td></tr>`).join("")}</tbody></table></div>
+<p class="s">Les réglages sont centrés avant le calcul. Un logiciel ou un article qui calcule sans centrer peut donner d'autres valeurs F pour les réglages seuls, quand le modèle contient des interactions ou des courbures.</p>
 ${[...A.warnings, ...(A.dropped.length ? ["Termes impossibles à séparer, retirés du modèle : " + A.dropped.join(", ") + "."] : [])].map(t => `<p>${esc(t)}</p>`).join("")}`;
   },
   effets() {
-    return `<h1>Coefficients du modèle</h1><p class="lead">Les réglages sont ramenés entre −1 (minimum) et +1 (maximum), pour les comparer entre eux. L'effet complet d'un réglage vaut deux fois son coefficient.</p>
+    const E = report.effects, u = unit(state.study.responses[resp].unit);
+    return `${E.sizes.length ? `<h1>La taille des effets</h1><p class="lead">Plus grand changement de la mesure quand ce réglage parcourt sa plage, seul. S'il interagit avec un autre, on retient le cas où il agit le plus.</p>
+<div class="scroll"><table><thead><tr><th>Réglage</th><th>Changement</th><th>Incertitude, entre</th><th class="l">Prouvé</th>${E.useful ? '<th class="l">Pour vous</th>' : ""}</tr></thead><tbody>${E.sizes.map(x => `<tr><td>${esc(x.factor)}</td><td>${f(x.size, 3)}${u}</td><td>${x.high == null ? "non calculable" : `${f(x.low, 3)} et ${f(x.high, 3)}`}</td><td class="l">${x.demonstrated ? "Oui" : "Non"}</td>${E.useful ? `<td class="l">${esc(x.verdict)}</td>` : ""}</tr>`).join("")}</tbody></table></div>${E.useful ? "" : `<p class="s">Donnez l'écart qui compte pour vous dans « Décrire » : le logiciel dira quels effets valent la peine d'agir.</p>`}` : ""}
+<h1>Coefficients du modèle</h1><p class="lead">Les réglages sont ramenés entre −1 (minimum) et +1 (maximum), pour les comparer entre eux. L'effet complet d'un réglage vaut deux fois son coefficient.</p>
 <div class="scroll"><table><thead><tr><th>Terme</th><th>Coefficient codé</th><th>Erreur type</th><th>T</th><th>Valeur p</th></tr></thead><tbody>${report.effects.coefficients.map(r => `<tr><td>${esc(r.term)}</td><td>${f(r.value, 5)}</td><td>${f(r.error)}</td><td>${f(r.t)}</td><td>${pv(r.p)}</td></tr>`).join("")}</tbody></table></div>`;
   },
   interactions() {
@@ -326,6 +334,16 @@ function henry() {
   const pick = k => { const { domain, anchor, ...rest } = R.layout[k]; return rest; };
   return { data, layout: { ...LAY, height: 460, margin: { l: 70, r: 20, t: 20, b: 60 }, xaxis: pick("xaxis"), yaxis: pick("yaxis") } };
 }
+/* Taille de chaque effet et son incertitude, face à l'écart qui compte. */
+function sizesFigure() {
+  const { sizes, useful } = report.effects, u = state.study.responses[resp].unit; if (!useful) return null;
+  const rows = [...sizes].reverse(), color = x => !x.demonstrated ? "#94a3b8" : x.verdict === "Utile" ? "#2563d9" : x.verdict === "Sans doute utile" ? "#6f9bef" : "#4a5573";
+  const label = x => x.verdict || "", top = 1.08 * Math.max(useful, ...rows.map(x => x.high ?? x.size));
+  return { data: [{ type: "scatter", mode: "markers", x: rows.map(x => x.size), y: rows.map(x => x.factor), marker: { size: 13, color: rows.map(color), symbol: rows.map(x => x.demonstrated ? "circle" : "circle-open"), line: { width: 2, color: rows.map(color) } }, error_x: { type: "data", symmetric: false, array: rows.map(x => x.high == null ? 0 : x.high - x.size), arrayminus: rows.map(x => x.low == null ? 0 : x.size - x.low), color: "#4a5573", thickness: 2, width: 6 }, hoverinfo: "skip" }],
+    layout: { ...LAY, height: 110 + 58 * rows.length, showlegend: false, margin: { l: 10, r: 190, t: 34, b: 56 }, xaxis: { ...AX, range: [0, top], title: { text: `Changement${u ? ` (${u})` : ""}` } }, yaxis: { ...AX, automargin: true, type: "category", ticks: "", range: [-.6, rows.length - .4] },
+      shapes: [{ type: "line", x0: useful, x1: useful, yref: "paper", y0: 0, y1: 1, line: { color: "#ff7a1a", width: 3, dash: "dash" } }],
+      annotations: [{ x: useful, yref: "paper", y: 1, yanchor: "bottom", showarrow: false, text: "Votre seuil", font: { color: "#9a3d00" } }, ...rows.map(x => ({ xref: "paper", x: 1, xanchor: "left", xshift: 10, y: x.factor, showarrow: false, text: label(x), font: { color: "#131a33" } }))] } };
+}
 function pairFigure(x) {
   const on = x.status === "Interaction nette" || x.status === "Piste à confirmer", colors = on ? ["#2563d9", "#ff7a1a", "#0f9d8f", "#13204a"] : ["#4a5573", "#94a3b8", "#475569", "#a8b2c1"];
   const all = report.interactions.flatMap(p => p.lines.flatMap(l => l.y)), lo = Math.min(...all), hi = Math.max(...all), m = (hi - lo) * .1 || 1;
@@ -359,7 +377,7 @@ function refresh() {
   }), 60);
 }
 AFTER.resultats = async () => {
-  const figs = { pareto: report.effects.pareto, main: report.effects.main, observed: report.check.observed, residuals: report.check.residuals, henry: null };
+  const figs = { pareto: report.effects.pareto, main: report.effects.main, observed: report.check.observed, residuals: report.check.residuals, sizes: sizesFigure(), henry: null };
   for (const e of $$("[data-plot]")) { const fig = e.dataset.plot === "henry" ? henry() : figs[e.dataset.plot]; if (fig) await draw(e, fig); else e.textContent = "Ce graphique demande plus d'essais que de termes dans le modèle."; }
   for (const e of $$("[data-pair]")) await draw(e, pairFigure(report.interactions[e.dataset.pair]));
   if ($("#pred") || $("#intervals") || $("#map")) refresh();
@@ -385,7 +403,7 @@ const CLICK = {
   new: async b => { adopt(await api("new", { kind: b.dataset.new })); resp = cur = chosen = 0; axes = advice = draft = null; view = b.dataset.new === "blank" ? "decrire" : "resultats"; step = 0; tab = "resultat"; await render(true); },
   open: async b => { adopt(await api("open", { file: b.dataset.open })); resp = chosen = step = 0; tab = "resultat"; axes = advice = draft = null; view = state.complete ? "resultats" : state.study.runs.length ? "essais" : "decrire"; firstEmpty(); await render(true); },
   show: b => api("show", { target: b.dataset.show }),
-  add: async b => { const k = b.dataset.add; draft[k].push(k === "factors" ? { name: "", unit: "", kind: "quantitative", low: null, high: null, levels: [], hard: false } : { name: "", unit: "", goal: "minimize", limit: null, target: null, tolerance: null }); await render(); $(`[data-f="${k}.${draft[k].length - 1}.name"]`).focus(); },
+  add: async b => { const k = b.dataset.add; draft[k].push(k === "factors" ? { name: "", unit: "", kind: "quantitative", low: null, high: null, levels: [], hard: false } : { name: "", unit: "", goal: "minimize", limit: null, target: null, tolerance: null, useful: null }); await render(); $(`[data-f="${k}.${draft[k].length - 1}.name"]`).focus(); },
   del: async b => { const [k, i] = b.dataset.del.split("."); draft[k].splice(+i, 1); await render(); },
   opt: async b => { chosen = +b.dataset.opt; await render(); $(`[data-opt="${chosen}"]`).focus(); },
   run: async b => { cur = +b.dataset.run; warned = null; await render(); },
@@ -407,6 +425,12 @@ const IDS = {
   choose: async () => { if (await change("choose", { position: chosen }, "Changer de plan")) { cur = 0; view = "essais"; await render(true); } },
   learn: async () => { learning = !learning; await render(); },
   import: () => $("#file").click(),
+  skip: async () => {
+    const values = $$("[data-v]").map(i => i.value), filled = values.filter(v => v.trim()).length;
+    if (filled === values.length) return problem("Toutes les mesures sont remplies : utilisez « Enregistrer », ou videz celle qui manque.");
+    if (!await ask(`L'analyse se fera sans ${filled ? "les mesures manquantes de cet essai" : "cet essai"}. Si vous pouvez le refaire, c'est toujours mieux.`, "Continuer sans")) return;
+    await saveRun(values, true);
+  },
   simplify: async () => { await change("simplify", { response: report.response, value: !report.simplified }); await render(); },
   reset: () => setAll(best.settings),
   confirm: async () => { const values = {}; for (const [i, r] of state.study.responses.entries()) values[r.name] = [0, 1, 2].map(k => { const t = $(`[data-c="${i}.${k}"]`).value; if (t.trim() && num(t) == null) { const e = new Error(`${r.name}, pièce ${k + 1} : « ${t} » n'est pas un nombre.`); e.shown = true; throw e; } return num(t); }); if (!Object.values(values).flat().some(v => v != null)) return toast("Saisissez au moins une mesure."); await showChecks(values); },
@@ -441,17 +465,21 @@ document.addEventListener("change", guard(async e => {
 document.addEventListener("submit", guard(async e => {
   if (e.target.id !== "run") return;
   e.preventDefault();
-  const values = $$("[data-v]").map(i => i.value), key = cur + "|" + values.join("|");
+  const values = $$("[data-v]").map(i => i.value);
   const empty = values.findIndex(v => !v.trim());
   if (empty >= 0) { problem(`Essai ${cur + 1} : il manque la mesure « ${state.study.responses[empty].name} ».`); $(`[data-v="${empty}"]`).focus(); return; }
+  await saveRun(values, false);
+}));
+async function saveRun(values, skipped) {
+  const key = cur + "|" + values.join("|");
   try {
-    const a = await change("measure", { run: cur, values, note: $("#note").value, confirmed: warned === key });
+    const a = await change("measure", { run: cur, values, note: $("#note").value, confirmed: warned === key, skipped });
     if (a.warning) { warned = key; problem(a.warning); return; }
   } catch (x) { problem(x.message); return; }
   warned = null;
   const next = state.study.runs.findIndex((r, i) => i > cur && !full(r)), any = state.study.runs.findIndex(r => !full(r));
   if (next >= 0 || any >= 0) cur = next >= 0 ? next : any;
   await render(true);
-  if (state.complete) toast("Tous les essais sont mesurés. Les résultats sont prêts.");
-}));
+  if (state.complete) toast("Tous les essais sont traités. Les résultats sont prêts.");
+}
 render(true);
