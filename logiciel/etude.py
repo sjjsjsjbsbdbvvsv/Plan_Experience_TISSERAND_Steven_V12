@@ -196,7 +196,8 @@ def missing_items(study: dict[str, Any]) -> list[dict[str, str]]:
             if len(set(factor["levels"])) < 2:
                 add(f"factors.{index}.levels", f"{label} : donnez au moins deux choix différents.")
         elif factor["low"] is None or factor["high"] is None:
-            add(f"factors.{index}.low", f"{label} : donnez le minimum et le maximum.")
+            field = "low" if factor["low"] is None else "high"
+            add(f"factors.{index}.{field}", f"{label} : donnez le minimum et le maximum.")
         elif factor["low"] >= factor["high"]:
             add(f"factors.{index}.low", f"{label} : le minimum doit être plus petit que le maximum.")
     for index, response in enumerate(study["responses"]):
