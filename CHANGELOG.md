@@ -1,5 +1,9 @@
 # Historique des évolutions
 
+## Version suivante
+
+- Un centre arrondi (62 au lieu de 62,5), ou un réglage qui n'a que deux valeurs possibles, n'empêche plus de tester la courbure. Les chiffres rejoignent ceux de Minitab 22 sur l'étude de la catapulte du NIST. Les plans créés par le logiciel Windows n'étaient pas concernés.
+
 ## V13.2.0 : cahier des charges et calcul de structure
 
 - Nouveau souhait « Respecter une limite » : une contrainte ou une déformation doit tenir, et le logiciel cherche ensuite le mieux pour le reste, par exemple la masse. Il garde si possible la marge d'erreur du modèle.

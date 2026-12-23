@@ -591,13 +591,25 @@ def _lack_of_fit_table(
     return pd.DataFrame(rows)
 
 
+# Écart au milieu, en part de la demi-plage, en dessous duquel un réglage est un centre arrondi.
+_CENTER_TOLERANCE = 0.2
+
+
 def _center_points(data: pd.DataFrame, quantitative: list[str]) -> np.ndarray | None:
-    """Repère les points centraux d'un plan codé à deux niveaux, ou ``None`` pour un autre plan."""
+    """Repère les points centraux d'un plan codé à deux niveaux, ou ``None`` pour un autre plan.
+
+    Un centre réglé à 62 au lieu de 62,5 reste un centre. Un facteur qui n'a que deux valeurs
+    possibles, comme un nombre d'élastiques, n'a pas de milieu : les autres suffisent à le repérer.
+    """
     if not quantitative:
         return None
     matrix = data[quantitative].to_numpy(dtype=float)
-    center = np.all(np.isclose(matrix, 0.0, atol=1e-9), axis=1)
-    corner = np.all(np.isclose(np.abs(matrix), 1.0, atol=1e-9), axis=1)
+    ends = np.isclose(np.abs(matrix), 1.0, atol=1e-9)
+    corner = ends.all(axis=1)
+    has_middle = ~ends.all(axis=0)
+    if not has_middle.any():
+        return None
+    center = np.all(np.abs(matrix[:, has_middle]) <= _CENTER_TOLERANCE, axis=1)
     if not center.any() or not np.all(center | corner):
         return None
     return center
@@ -949,6 +961,7 @@ def fit_doe_model(
         curvature = {
             **curvature,
             "available": bool(np.isfinite(line["p"])),
+            "reason": "",
             "n_center": int(center.sum()),
             "n_corner": int((~center).sum()),
             "mean_center": float(y[center].mean()),
