@@ -280,6 +280,7 @@ ${rest.length ? `<h3>Les autres réglages</h3>${rest.map(slider).join("")}` : ""
     return `<h1>${b.reachable ? "Le réglage conseillé" : "Aucun réglage essayé ne tient toutes les limites"}</h1>${b.reachable ? "" : '<p class="lead">Voici celui qui s\'en approche le plus. Élargissez une plage ou revoyez une limite.</p>' + (b.blocking.length ? `<div class="conf r"><i aria-hidden="true">!</i><div><b>Ce qui bloque</b>${b.blocking.map(t => `<p>${esc(t)}</p>`).join("")}</div></div>` : "")}
 <div class="best">${S.factors.map(q => `<div><span>${esc(q.name)}</span><strong>${esc(f(b.settings[q.name]))}<small>${unit(q.unit)}</small></strong></div>`).join("")}</div>
 <div class="pred">${b.predictions.map(predCard).join("")}</div>
+${b.reachable ? margin() : ""}
 ${b.edges.length && b.reachable ? `<p>Ce réglage touche le bord de la plage pour ${names(b.edges.map(x => `« ${esc(x)} »`))} : un réglage encore meilleur existe peut-être au-delà.</p>` : ""}
 ${toConfirm()}`;
   },
@@ -291,6 +292,14 @@ ${toConfirm()}`;
 };
 const bounded = r => r.goal === "target" || r.goal === "limit" || r.limit != null;
 const slider = x => { const i = state.study.factors.indexOf(x); return x.kind === "categorical" ? `<label>${esc(x.name)}<select data-set="${i}">${x.levels.map(l => `<option ${settings[x.name] === l ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></label>` : `<div class="slide"><div class="top"><label for="sl${i}">${esc(x.name)}</label><output id="out${i}">${f(settings[x.name])}${unit(x.unit)}</output></div><input type="range" id="sl${i}" data-set="${i}" min="${x.low}" max="${x.high}" step="${(x.high - x.low) / 100}" value="${settings[x.name]}"><div class="ends"><span>${f(x.low)}</span><span>conseillé : ${f(best.settings[x.name])}</span><span>${f(x.high)}</span></div></div>`; };
+/* Dit si la marge d'erreur de la prévision tient aussi dans les limites demandées. */
+function margin() {
+  const limited = new Set(state.study.responses.filter(r => r.goal === "limit").map(r => r.name));
+  const seen = best.predictions.filter(x => limited.has(x.response)), tight = seen.filter(x => x.status === "De justesse");
+  const next = simulated() ? "Le vrai calcul" : "Une pièce";
+  if (tight.length) return `<p>${names(tight.map(x => `« ${esc(x.response)} »`))} : la limite est tenue, mais sans marge. ${next} peut la dépasser.</p>`;
+  return seen.length && seen.every(x => x.status === "Conforme" && !x.doubt) ? "<p>Vos limites sont tenues, marge d'erreur de la prévision comprise. Cette marge ne remplace pas votre coefficient de sécurité.</p>" : "";
+}
 /* Le réglage conseillé reste un calcul tant que rien ne l'a vérifié. */
 const confirmed = () => Object.values(state.study.confirmation || {}).flat().some(v => v != null);
 function toConfirm() {

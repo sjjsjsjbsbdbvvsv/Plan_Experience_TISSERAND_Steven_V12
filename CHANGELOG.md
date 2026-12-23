@@ -1,7 +1,8 @@
 # Historique des évolutions
 
-## Version suivante
+## V13.2.3 : marges et coins non calculés
 
+- L'écran du réglage conseillé dit si vos limites sont tenues avec la marge d'erreur de la prévision, ou seulement de justesse.
 - En simulation, une prévision située dans un coin que le plan n'a pas calculé est marquée « À confirmer ». Un plan de Box-Behnken ne va jamais dans les coins, et l'erreur annoncée pouvait y être trop petite.
 
 ## V13.2.2 : simulations avec un seul calcul au centre
