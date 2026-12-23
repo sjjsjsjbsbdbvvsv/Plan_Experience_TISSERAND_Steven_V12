@@ -213,7 +213,7 @@ class Course:
         self.expect("Tous les essais sont mesurés")
 
     def use_case(self) -> None:
-        """Partir d'un cas d'usage, et retrouver une étude de la version précédente quand elle est là."""
+        """Partir d'un cas d'usage."""
         page = self.page
         page.locator('#nav [data-go="accueil"]').click()
         self.expect("Partir d'un cas d'usage", "Réglages peu vérifiés")
@@ -223,14 +223,16 @@ class Course:
         self.picture("cas-usage")
         page.locator("#toplan").click()
         self.expect("Quel plan vous faut-il", "Conseillé")
+
+    def previous_version(self) -> None:
+        """Une étude faite avec la version 13.0.0 s'ouvre avec ses mesures et sa confirmation."""
+        page = self.page
         page.locator('#nav [data-go="accueil"]').click()
-        old = page.locator("#main [data-open]", has_text="Étude de la version 13.0.0")
-        if old.count():
-            old.click()
-            self.expect("Quels effets sont prouvés", "494,5")
-            page.locator('#nav [data-go="confirmer"]').click()
-            self.expect("Le réglage est confirmé")
-            print("étude de la version 13.0.0 retrouvée", flush=True)
+        page.locator("#main [data-open]", has_text="Étude de la version 13.0.0").click()
+        self.expect("Quels effets sont prouvés", "494,5")
+        page.locator('#nav [data-go="confirmer"]').click()
+        self.expect("Le réglage est confirmé")
+        self.picture("etude-version-precedente")
 
 
 def main() -> int:
@@ -239,6 +241,7 @@ def main() -> int:
     parser.add_argument("--adresse")
     parser.add_argument("--fenetre", help="adresse de contrôle de la vraie fenêtre WebView2")
     parser.add_argument("--documents", type=Path)
+    parser.add_argument("--ancienne", action="store_true", help="une étude de la version 13.0.0 est dans Documents")
     parser.add_argument("--navigateur", help="chemin de Chrome")
     options = parser.parse_args()
     options.captures.mkdir(parents=True, exist_ok=True)
@@ -263,7 +266,10 @@ def main() -> int:
             course.failed_run()
             print("réussi : failed_run", flush=True)
             course.use_case()
-            print("réussi : use_case")
+            print("réussi : use_case", flush=True)
+            if options.ancienne:
+                course.previous_version()
+                print("réussi : previous_version")
         except BaseException:
             course.picture("ECHEC")
             print("Messages de la page :", course.errors)

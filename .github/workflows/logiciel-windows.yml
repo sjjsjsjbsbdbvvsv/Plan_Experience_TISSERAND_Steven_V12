@@ -146,7 +146,7 @@ jobs:
             # Une deuxième ouverture doit se fermer d'elle-même.
             $second = Start-Process $env:APP -PassThru
             if (-not $second.WaitForExit(30000)) { $failed += "deux copies ouvertes"; $second.Kill() }
-            python tests/parcours/etude_complete.py captures --fenetre http://127.0.0.1:9222 --documents "$documents"
+            python tests/parcours/etude_complete.py captures --fenetre http://127.0.0.1:9222 --documents "$documents" --ancienne
             if ($LASTEXITCODE) { $failed += "étude complète" }
             $version = (Get-Item $env:APP).VersionInfo.ProductVersion
             "Version du programme : $version"
