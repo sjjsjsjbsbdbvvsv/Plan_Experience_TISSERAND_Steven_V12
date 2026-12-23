@@ -4,6 +4,7 @@
 
 - Un centre arrondi (62 au lieu de 62,5), ou un réglage qui n'a que deux valeurs possibles, n'empêche plus de tester la courbure. Les chiffres rejoignent ceux de Minitab 22 sur l'étude de la catapulte du NIST. Les plans créés par le logiciel Windows n'étaient pas concernés.
 - Un plan à deux niveaux qui contient des essais ni aux extrêmes ni au centre le signale, au lieu de les traiter en silence.
+- Sur l'accueil, la carte « Injection plastique » affichait du code à la place de « Réglages peu vérifiés ».
 
 ## V13.2.0 : cahier des charges et calcul de structure
 
