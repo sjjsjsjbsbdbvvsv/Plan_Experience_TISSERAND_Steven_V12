@@ -6,9 +6,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from scipy import stats
-from statsmodels.stats.diagnostic import het_breuschpagan
 from statsmodels.stats.outliers_influence import variance_inflation_factor
-from statsmodels.stats.stattools import durbin_watson, jarque_bera
+from statsmodels.stats.stattools import jarque_bera
 
 from .modeling import DOEModelResult
 
@@ -31,6 +30,44 @@ def _safe_test(name: str, statistic: float, p_value: float | None, conclusion: s
         "p": p_value,
         "Conclusion": conclusion,
     }
+
+
+def _small_sample_checks(
+    residuals: np.ndarray, exog: np.ndarray, fitted: np.ndarray, draws: int = 2000
+) -> tuple[float, float, float, float] | None:
+    """Variance constante et indépendance, avec des valeurs p justes même sur un petit plan.
+
+    Les seuils habituels supposent beaucoup d'essais. Dans un plan d'expérience, le modèle prend
+    une bonne part des essais et lie les résidus entre eux : ces seuils alertent alors à tort.
+    On compare donc aux résidus que donnerait ce même plan avec un hasard ordinaire.
+    """
+    n = len(residuals)
+    if not np.isfinite(residuals).all() or np.std(residuals) <= 1e-14:
+        return None
+    basis = np.linalg.svd(exog, full_matrices=False)
+    space = basis[0][:, basis[1] > 1e-10 * basis[1][0]]
+    noise = np.random.default_rng(20130).normal(size=(draws, n))
+    noise -= noise @ space @ space.T
+    trend = fitted - fitted.mean()
+    size = float(trend @ trend)
+
+    def spread(values: np.ndarray) -> np.ndarray:
+        squares = values**2
+        squares = squares - squares.mean(axis=1, keepdims=True)
+        return n * (squares @ trend) ** 2 / (size * np.maximum((squares**2).sum(axis=1), 1e-300))
+
+    def order(values: np.ndarray) -> np.ndarray:
+        return (np.diff(values, axis=1) ** 2).sum(axis=1) / (values**2).sum(axis=1)
+
+    seen = residuals[None, :]
+    dw = float(order(seen)[0])
+    usual = order(noise)
+    dw_p = min(1.0, 2 * (1 + min((usual <= dw).sum(), (usual >= dw).sum())) / (draws + 1))
+    if size <= 1e-12 * max(float(fitted @ fitted), 1e-300):
+        return np.nan, np.nan, dw, dw_p
+    seen_spread = float(spread(seen)[0])
+    spread_p = (1 + (spread(noise) >= seen_spread).sum()) / (draws + 1)
+    return seen_spread, float(spread_p), dw, dw_p
 
 
 def compute_diagnostics(result: DOEModelResult, alpha: float = 0.05) -> DiagnosticResult:
@@ -121,38 +158,35 @@ def compute_diagnostics(result: DOEModelResult, alpha: float = 0.05) -> Diagnost
             )
         )
 
-    try:
-        bp_stat, bp_p, _, _ = het_breuschpagan(residuals, exog)
-        if np.isfinite(bp_stat) and np.isfinite(bp_p):
+    checks = _small_sample_checks(residuals, exog, np.asarray(model.fittedvalues, dtype=float))
+    if checks is not None:
+        spread, spread_p, dw, dw_p = checks
+        if np.isfinite(spread):
             rows.append(
                 _safe_test(
                     "Breusch-Pagan (variance constante)",
-                    float(bp_stat),
-                    float(bp_p),
-                    "Variance constante plausible" if bp_p > alpha else "Hétéroscédasticité probable",
+                    spread,
+                    spread_p,
+                    "Variance constante plausible" if spread_p > alpha else "Hétéroscédasticité probable",
                 )
             )
-            if bp_p <= alpha:
+            if spread_p <= alpha:
                 messages.append(
                     "La variance des résidus semble non constante. Examinez une transformation, une pondération ou une variable explicative manquante."
                 )
-    except Exception as exc:
-        messages.append(f"Le test de variance constante n'a pas pu être calculé : {exc}")
-
-    dw = float(durbin_watson(residuals))
-    if np.isfinite(dw) and result.split_plot is None:
-        rows.append(
-            _safe_test(
-                "Durbin-Watson (indépendance)",
-                dw,
-                None,
-                "Pas d'alerte forte" if 1.5 <= dw <= 2.5 else "Autocorrélation ou dérive possible",
+        if result.split_plot is None:
+            rows.append(
+                _safe_test(
+                    "Durbin-Watson (indépendance)",
+                    dw,
+                    dw_p,
+                    "Pas d'alerte" if dw_p > alpha else "Autocorrélation ou dérive possible",
+                )
             )
-        )
-        if not 1.5 <= dw <= 2.5:
-            messages.append(
-                "Les résidus pourraient dépendre de l'ordre d'essai. Vérifiez la randomisation, la dérive thermique, le lot matière et la stabilisation."
-            )
+            if dw_p <= alpha:
+                messages.append(
+                    "Les résidus pourraient dépendre de l'ordre d'essai. Vérifiez la randomisation, la dérive thermique, le lot matière et la stabilisation."
+                )
 
     # Mêmes repères que Minitab : ils signalent peu de points dans un petit plan.
     residual_limit = 2.0
@@ -250,7 +284,7 @@ def compute_diagnostics(result: DOEModelResult, alpha: float = 0.05) -> Diagnost
         status = "Modèle acceptable"
 
     return DiagnosticResult(
-        tests=pd.DataFrame(rows),
+        tests=pd.DataFrame(rows, columns=["Test", "Statistique", "p", "Conclusion"]),
         influence=influence_table,
         vif=vif,
         messages=list(dict.fromkeys(messages)),

@@ -85,6 +85,7 @@ ul.plain{padding-left:20px;display:grid;gap:6px}
 .run input{color:var(--ink);border:0}.run .val{height:60px;font:600 28px var(--cond)}
 .run .err{color:#ffc48f}
 .run :focus-visible{outline-color:#fff}
+.group{border-left:4px solid var(--or);padding-left:12px}
 .dots{display:grid;grid-template-columns:repeat(auto-fill,minmax(46px,1fr));gap:6px}
 .dots button{padding:0;font-weight:600}.dots .full{background:var(--sky2);border-color:var(--blue)}
 .dots [aria-current]{background:var(--or);border-color:var(--or)}

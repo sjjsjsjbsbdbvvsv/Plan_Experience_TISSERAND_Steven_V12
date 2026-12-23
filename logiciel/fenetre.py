@@ -72,6 +72,8 @@ def show(address: str) -> None:
     import webview
 
     webview.settings["ALLOW_DOWNLOADS"] = True
+    if port := os.environ.get("PLAN_EXPERIENCE_CONTROLE"):  # Essais automatiques seulement.
+        webview.settings["REMOTE_DEBUGGING_PORT"] = int(port)
     webview.create_window(TITLE, address, width=1360, height=860, min_size=(900, 620), text_select=True)
     webview.start()
 

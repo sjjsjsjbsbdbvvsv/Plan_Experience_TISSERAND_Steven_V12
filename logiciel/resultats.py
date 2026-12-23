@@ -155,7 +155,7 @@ class Analysis:
         p_values = _term_p_values(result)
         keys = {self._term_source(term): term for term in result.terms}
         table = result.anova
-        total = float(table["Somme_carres"].sum()) if "Somme_carres" in table else np.nan
+        total = float(table["Somme_carres"].sum(skipna=False))
         rows = []
         for _, row in table.iterrows():
             source = str(row["Source"])

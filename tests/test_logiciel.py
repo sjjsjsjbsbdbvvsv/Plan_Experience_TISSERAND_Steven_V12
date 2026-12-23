@@ -185,3 +185,19 @@ def test_server_refuses_strangers(tmp_path):
         assert ask("POST", "/api/_change", {"X-Jeton": token}, "{}")[0] == 404
     finally:
         server.shutdown()
+
+
+def test_hard_factor_tells_when_to_reset(session):
+    session.do_new()
+    names = ["Température", "Pression", "Temps"]
+    factors = [
+        {"name": n, "unit": "", "kind": "quantitative", "low": 0, "high": 10, "levels": [], "hard": n == names[0]}
+        for n in names
+    ]
+    describe(session, factors=factors, needs={"goal": "comprendre", "simulation": False, "extremes_risky": False, "maximum_runs": "", "minutes": ""})
+    session.do_choose(0)
+    plots = [run["plot"] for run in session.study["runs"]]
+    assert None not in plots and len(set(plots)) > 2
+    fill(session, lambda i, s: s["Pression"] + plots[i] % 2 + 0.3 * (i % 3))
+    assert session.do_results()["anova"]["split_plot"]
+    session.do_export("pdf")
