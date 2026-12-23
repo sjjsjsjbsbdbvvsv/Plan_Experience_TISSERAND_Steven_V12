@@ -211,9 +211,12 @@ def test_power_cut_keeps_every_saved_measure(tmp_path):
             env={**os.environ, "PYTHONIOENCODING": "utf-8"},
         )  # fmt: skip
         assert process.stdout.readline()
+        # Une machine lente peut mettre plus de 0,4 s à enregistrer la première mesure.
+        first = process.stdout.readline()
+        assert first
         time.sleep(0.4)
         process.send_signal(signal.SIGTERM if os.name == "nt" else signal.SIGKILL)
-        printed = process.stdout.read().split()
+        printed = [first, *process.stdout.read().split()]
         process.wait()
         newest = max((tmp_path / "Études").glob("*.etude.json"), key=lambda path: path.stat().st_mtime)
         study = Library(tmp_path).load(newest.name)
