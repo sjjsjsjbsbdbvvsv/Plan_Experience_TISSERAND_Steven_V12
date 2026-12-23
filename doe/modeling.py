@@ -362,12 +362,14 @@ def fit_on_best_scale(data: pd.DataFrame, *, config: AnalysisConfig, **options: 
 def _checkable_runs(leverage: np.ndarray, config: AnalysisConfig) -> np.ndarray | None:
     """Essais que les autres permettent de prévoir, ou ``None`` si l'erreur de prévision n'est pas mesurable.
 
-    En simulation, le centre n'est calculé qu'une fois et lui seul fixe les courbures : le modèle y passe
-    exactement. Les autres calculs suffisent alors à mesurer l'erreur. Avec de vrais essais, on s'en
-    tient à l'usage : pas de R² prédit.
+    En simulation, quelques calculs peuvent être seuls à fixer un terme, comme le centre pour les courbures :
+    le modèle y passe exactement. Les autres suffisent à mesurer l'erreur, s'ils sont au moins neuf sur dix.
+    Avec de vrais essais, on s'en tient à l'usage : pas de R² prédit.
     """
     checkable = 1.0 - leverage > 1e-10
-    return checkable if checkable.all() or (config.deterministic and np.sum(~checkable) == 1) else None
+    return checkable if checkable.all() or (
+        config.deterministic and np.sum(~checkable) <= max(1, len(checkable) // 10)
+    ) else None
 
 
 def _log_scale_holds(result: DOEModelResult, values: np.ndarray) -> bool:
@@ -987,8 +989,13 @@ def fit_doe_model(
         predicted_r2 = 1.0 - press / spread if spread > 1e-12 else np.nan
         if not checkable.all():
             warnings.append(
-                "Un calcul, seul de son genre dans ce plan, ne peut pas être vérifié par les autres. "
-                "L'erreur de prévision est mesurée sur tous les autres calculs."
+                (
+                    "Un calcul, seul de son genre dans ce plan, ne peut pas être vérifié par les autres. "
+                    if np.sum(~checkable) == 1
+                    else f"{np.sum(~checkable)} calculs, seuls de leur genre dans ce plan, ne peuvent pas être "
+                    "vérifiés par les autres. "
+                )
+                + "L'erreur de prévision est mesurée sur tous les autres calculs."
             )
     model_error = float(np.sqrt(press / checkable.sum())) if np.isfinite(press) else np.nan
     prediction_error = model_error

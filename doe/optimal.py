@@ -120,6 +120,12 @@ def _starting_rows(basis: np.ndarray, runs: int, rng: np.random.Generator, repea
     return np.array(chosen)
 
 
+def _alone(chosen: np.ndarray) -> int:
+    """Nombre d'essais que les autres ne permettent pas de prévoir (levier de 1)."""
+    leverage = np.einsum("ij,ji->i", chosen, np.linalg.pinv(chosen))
+    return int(np.sum(leverage > 1.0 - 1e-8))
+
+
 def _candidate_settings(factors: list[FactorSpec], levels: int, seed: int) -> pd.DataFrame:
     choices = []
     for factor in factors:
@@ -148,6 +154,7 @@ def d_optimal_design(
     forbidden: list[dict[str, object]] | None = None,
     levels: int | None = None,
     repeats: bool = True,
+    checkable: bool = False,
     randomize: bool = True,
     seed: int = 2026,
 ) -> DesignResult:
@@ -157,6 +164,8 @@ def d_optimal_design(
     "Température": 60}``. ``constraints`` limite des combinaisons de réglages.
     Sans ``repeats``, chaque essai est différent : une simulation relancée n'apprend rien. Le plan peut
     alors compter moins de ``runs`` essais, s'il n'existe pas assez de combinaisons.
+    Avec ``checkable``, des essais s'ajoutent jusqu'à ce que chacun puisse être prévu par les autres. Un
+    essai seul à porter un terme passe exactement par le modèle, et l'erreur n'est plus mesurable.
     """
     names = _factor_columns(factors)
     config = config or AnalysisConfig()
@@ -200,6 +209,17 @@ def d_optimal_design(
     if not repeats:
         runs = min(runs, len(settings))
     selection = select_d_optimal(matrix, runs, seed=seed, repeats=repeats)
+    if checkable:
+        largest = 2 * matrix.shape[1] if repeats else min(2 * matrix.shape[1], len(settings))
+        larger, size = selection, runs
+        while (alone := _alone(matrix[larger.indices])) and size < largest:
+            # Un essai ajouté accompagne au plus un essai isolé : on avance prudemment, par moitié.
+            size = min(largest, size + max(1, alone // 2))
+            larger = select_d_optimal(matrix, size, seed=seed, restarts=2, repeats=repeats)
+        if not alone and size > runs:
+            # Le nombre d'essais est trouvé : la recherche complète donne le meilleur plan de cette taille.
+            best = select_d_optimal(matrix, size, seed=seed, repeats=repeats)
+            selection, runs = larger if _alone(matrix[best.indices]) else best, size
     physical, chosen = _randomize_and_annotate(
         settings.iloc[selection.indices].reset_index(drop=True),
         coded.iloc[selection.indices].reset_index(drop=True),

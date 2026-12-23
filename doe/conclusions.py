@@ -225,7 +225,12 @@ def conclude(
         return Conclusion(
             UNUSABLE,
             [
-                "Il y a autant d'inconnues que de calculs : rien ne permet de vérifier le modèle."
+                (
+                    "Il y a autant d'inconnues que de calculs : rien ne permet de vérifier le modèle."
+                    if result.model.df_resid < 1
+                    else "Trop de calculs sont seuls de leur genre : les autres ne permettent pas de les "
+                    "prévoir, donc le modèle ne peut pas être vérifié."
+                )
                 if result.config.deterministic
                 else "Il y a autant d'inconnues que d'essais : rien ne permet de séparer un effet du hasard."
             ],

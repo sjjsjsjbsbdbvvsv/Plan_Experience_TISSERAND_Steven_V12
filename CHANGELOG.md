@@ -1,8 +1,11 @@
 # Historique des évolutions
 
-## Version suivante
+## V13.4.0 : deux plongeoirs et des plans vérifiables
 
 - Formation, niveau 4 : un plongeoir dont le cahier des charges n'est pas réalisable.
+- Formation, niveau 5 : un plongeoir de piscine privée, où plusieurs planches conviennent.
+- Avec plusieurs matériaux et plusieurs formes, le plan conseillé pouvait contenir des essais que les autres ne permettent pas de vérifier, et l'analyse répondait « Pas de conclusion possible ». Le logiciel ajoute maintenant les essais nécessaires : 40 au lieu de 38 pour cinq matériaux, quatre cœurs et une épaisseur.
+- En simulation, une étude déjà faite reste analysable si un calcul sur dix au plus ne peut pas être vérifié, et le logiciel le dit.
 
 ## V13.3.1 : prévisions impossibles
 

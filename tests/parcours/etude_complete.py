@@ -233,7 +233,7 @@ class Course:
         page.locator('#nav [data-go="formation"]').click()
         self.expect("Apprendre par l'exemple", "Une équerre")
         self.picture("formation")
-        for level in (1, 2, 3, 4):
+        for level in (1, 2, 3, 4, 5):
             page.locator(f'[data-lesson="{level}"]').click()
             lesson = page.frame_locator("iframe")
             lesson.locator("footer").wait_for()

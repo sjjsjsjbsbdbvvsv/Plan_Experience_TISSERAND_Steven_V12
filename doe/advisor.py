@@ -158,6 +158,8 @@ def _two_level_candidates(
     if k <= 4:
         copies = {1: 4, 2: 3, 3: 2, 4: 1}[k]
         reason = "Toutes les combinaisons sont essayées : c'est le plan le plus simple à lire."
+        if k == 2 and needs.simulation and numeric:
+            candidates.append(_optimal_candidate(factors, needs, interactions=True, quadratic=False, reason=_BETWEEN))
         candidates.append(full(copies, centers if k == 4 else 0, reason))
         if k == 3 and centers:
             candidates.append(full(1, centers, reason + " Les essais au centre remplacent la répétition."))
@@ -202,6 +204,10 @@ def _two_level_candidates(
     return candidates
 
 
+# Simulation où les extrêmes seuls donneraient autant de calculs que d'inconnues.
+_BETWEEN = "Des valeurs intermédiaires s'ajoutent aux extrêmes, pour pouvoir vérifier le modèle."
+
+
 def _optimal_candidate(
     factors: list[FactorSpec], needs: StudyNeeds, *, interactions: bool, quadratic: bool, reason: str
 ) -> _Candidate:
@@ -216,6 +222,7 @@ def _optimal_candidate(
             constraints=needs.constraints,
             forbidden=needs.forbidden,
             repeats=not needs.simulation,
+            checkable=True,
         )
 
     return _Candidate(
@@ -628,6 +635,8 @@ def _several_level_candidates(factors: list[FactorSpec], needs: StudyNeeds) -> l
             _optimal_candidate(factors, needs, interactions=True, quadratic=False, reason=reason),
             _optimal_candidate(factors, needs, interactions=False, quadratic=False, reason=reason),
         ]
+        if needs.simulation and _any_numeric(factors) and total <= _model_size(factors, True, False):
+            candidates = [_optimal_candidate(factors, needs, interactions=True, quadratic=False, reason=_BETWEEN)]
     return candidates
 
 

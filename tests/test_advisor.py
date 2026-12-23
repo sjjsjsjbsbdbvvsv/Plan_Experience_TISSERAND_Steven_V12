@@ -196,3 +196,41 @@ def test_wrong_measurement_is_named_without_false_alarms():
     _, conclusion = measure(advice, factors, typing_error)
     assert any("essai 7 s'écarte" in reason for reason in conclusion.confidence_reasons)
     assert "refaites cet essai" in conclusion.next_step
+
+
+def _alone_runs(option, factors):
+    """Essais que les autres ne permettent pas de prévoir, pour le modèle du plan."""
+    names = [factor.name for factor in factors]
+    data = option.design.coded_design[names].assign(y=np.arange(option.runs, dtype=float))
+    result = fit_doe_model(
+        data,
+        response="y",
+        factors=names,
+        categorical_factors=[factor.name for factor in factors if factor.kind == "categorical"],
+        config=option.config,
+        model_units="coded",
+    )
+    exog = np.asarray(result.model.model.exog)
+    return int(np.sum(np.diag(exog @ np.linalg.pinv(exog)) > 1 - 1e-8))
+
+
+@pytest.mark.parametrize("simulation", [True, False])
+@pytest.mark.parametrize("goal", ["comprendre", "regler"])
+@pytest.mark.parametrize("choices", [(3,), (5, 4), (3, 5)])
+def test_every_run_of_a_custom_plan_can_be_checked(simulation, goal, choices):
+    """Cinq matériaux, quatre cœurs et une épaisseur donnaient deux essais invérifiables sur 38."""
+    factors = [FactorSpec("Épaisseur", low=20, high=60)]
+    factors += [
+        FactorSpec(f"Choix {index}", kind="categorical", levels=[f"n{level}" for level in range(count)])
+        for index, count in enumerate(choices)
+    ]
+    advice = advise_plan(factors, StudyNeeds(goal, simulation=simulation))
+    for option in [advice.best, *(option for _, option in advice.alternatives)]:
+        assert _alone_runs(option, factors) == 0
+
+
+def test_two_factor_simulation_keeps_runs_to_check_the_model():
+    factors = [FactorSpec(name, low=1, high=2) for name in "AB"]
+    best = advise_plan(factors, StudyNeeds("comprendre", simulation=True)).best
+    assert best.runs <= 9
+    assert _alone_runs(best, factors) == 0
