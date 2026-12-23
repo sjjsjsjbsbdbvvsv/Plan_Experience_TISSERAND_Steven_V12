@@ -1,0 +1,167 @@
+"""Exigences d'un cahier des charges et résultats de simulation, sur une poutre dont la réponse est connue."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from doe import ResponseGoal
+from doe.confirmation import assess_confirmation
+from doe.formatting import simulation_words
+from logiciel.dossier import write_story
+from logiciel.etude import Library
+from logiciel.serveur import Session
+
+FORCE, MODULUS, DENSITY = 50, 2300, 1.05e-3
+
+
+def stress(height, width, length):
+    return 6 * FORCE * length / (width * height**2)
+
+
+def deflection(height, width, length):
+    return 4 * FORCE * length**3 / (MODULUS * width * height**3)
+
+
+def mass(height, width, length):
+    return DENSITY * height * width * length
+
+
+@pytest.fixture
+def session(tmp_path):
+    return Session(Library(tmp_path))
+
+
+def limit(name, unit, low=None, high=None):
+    return {"name": name, "unit": unit, "goal": "limit", "floor": low, "limit": high}
+
+
+def cantilever(session, most_stress, most_deflection, simulation=True, noise=0.0):
+    """Plaque encastrée : la contrainte et la flèche ont une limite, la masse doit être la plus petite."""
+    session.do_new()
+    ranges = [("Épaisseur", 4, 8), ("Largeur", 20, 40), ("Longueur", 80, 120)]
+    session.do_describe(
+        {
+            "name": "Plaque",
+            "factors": [{"name": n, "unit": "mm", "kind": "quantitative", "low": a, "high": b} for n, a, b in ranges],
+            "responses": [
+                limit("Contrainte", "MPa", high=most_stress),
+                limit("Flèche", "mm", high=most_deflection),
+                {"name": "Masse", "unit": "g", "goal": "minimize"},
+            ],
+            "needs": {"goal": "regler", "maximum_runs": "", "simulation": simulation},
+        }
+    )
+    session.do_choose(0)
+    random = np.random.default_rng(1)
+    for index, run in enumerate(session.study["runs"]):
+        values = [rule(*run["settings"]) * (1 + noise * random.normal()) for rule in (stress, deflection, mass)]
+        session.do_measure(index, [repr(round(value, 4)) for value in values], confirmed=True)
+    return session.do_best()
+
+
+def test_lightest_part_that_holds_is_found(session):
+    best = cantilever(session, 30, 6)
+    settings = list(best["settings"].values())
+    grid = np.array(np.meshgrid(np.linspace(4, 8, 81), np.linspace(20, 40, 81), np.linspace(80, 120, 21))).reshape(3, -1)
+    holds = (stress(*grid) <= 30) & (deflection(*grid) <= 6)
+    assert best["reachable"] and not best["blocking"]
+    assert stress(*settings) <= 30 and deflection(*settings) <= 6
+    assert mass(*settings) <= 1.02 * mass(*grid)[holds].min()
+
+
+def test_powers_of_dimensions_use_the_multiplicative_scale(session):
+    cantilever(session, 30, 6)
+    models = session._analyse().models
+    assert all(model.transform == "log" for model in models.values())
+    report = session.do_results("Flèche")
+    assert report["anova"]["multiplicative"]
+    # Les écrans restent dans l'unité de l'utilisateur.
+    assert [run["observed"] for run in report["check"]["runs"]] == pytest.approx(
+        [run["values"][1] for run in session.study["runs"]]
+    )
+    assert min(p["mean"] for p in session.do_predict({"Épaisseur": 8, "Largeur": 40, "Longueur": 80})["predictions"]) > 0
+
+
+def test_real_measures_keep_the_ordinary_scale(session):
+    cantilever(session, 60, 30, simulation=False, noise=0.02)
+    assert all(model.transform is None for model in session._analyse().models.values())
+
+
+def test_a_requirement_out_of_reach_is_named(session):
+    best = cantilever(session, 8, 6)
+    assert not best["reachable"]
+    assert len(best["blocking"]) == 1
+    assert "« Contrainte »" in best["blocking"][0] and "élargir la plage" in best["blocking"][0]
+    # Faute de mieux, le réglage le plus proche de la limite : la pièce la plus rigide.
+    assert best["settings"] == {"Épaisseur": 8, "Largeur": 40, "Longueur": 80}
+    story = write_story(session.study, session._analyse())
+    assert story.summary.lead.startswith("Aucun réglage ne tient toutes les limites")
+    assert best["blocking"][0] in story.closing[0].bullets
+
+
+def test_requirements_that_oppose_each_other_are_named(session):
+    cantilever(session, 30, 6)
+    responses = [limit("Contrainte", "MPa", high=12), limit("Flèche", "mm"), limit("Masse", "g", high=10)]
+    responses[1] |= {"floor": 0.1}
+    session.do_describe({"responses": responses}, confirmed=True)
+    best = session.do_best()
+    assert not best["reachable"]
+    assert "pas toutes ensemble" in best["blocking"][0]
+
+
+def test_only_limits_gives_a_comfortable_setting(session):
+    cantilever(session, 30, 6)
+    responses = [limit("Contrainte", "MPa", 10, 40), limit("Flèche", "mm", high=20), limit("Masse", "g", high=25)]
+    session.do_describe({"responses": responses}, confirmed=True)
+    best = session.do_best()
+    assert best["reachable"]
+    assert {item["status"] for item in best["predictions"]} == {"Conforme"}
+
+
+def test_simulation_is_checked_by_one_calculation(session):
+    best = cantilever(session, 30, 6)
+    settings = list(best["settings"].values())
+    true = {"Contrainte": [stress(*settings)], "Flèche": [deflection(*settings)], "Masse": [mass(*settings)]}
+    checks = session.do_confirm(true)["checks"]
+    assert all(item["confirmed"] and item["within_limit"] for item in checks)
+    assert "Trois essais" not in checks[0]["message"]
+    wrong = session.do_confirm(true | {"Flèche": [12]})["checks"][1]
+    assert wrong["confirmed"] is False and "maillage" in wrong["message"]
+
+
+def test_limit_needs_a_value(session):
+    session.do_new()
+    state = session.do_describe({"responses": [limit("Contrainte", "MPa")]})
+    assert any("limite à respecter" in item["text"] for item in state["missing"])
+    state = session.do_describe({"responses": [limit("Contrainte", "MPa", 5, 2)]})
+    assert any("plus petit" in item["text"] for item in state["missing"])
+
+
+def test_structure_case_asks_for_the_requirements(session):
+    state = session.do_new("cas:structure")
+    assert state["study"]["needs"]["simulation"]
+    assert sum("limite à respecter" in item["text"] for item in state["missing"]) == 2
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("L'essai 7 et cet essai", "Le calcul 7 et ce calcul"),
+        ("un nouvel essai, trois essais", "un nouveau calcul, trois calculs"),
+        ("Plan d'essais", "Plan de calculs"),
+    ],
+)
+def test_simulation_words(text, expected):
+    assert simulation_words(text) == expected
+
+
+def test_goal_texts_and_marks():
+    goal = ResponseGoal("y", "range", -np.inf, np.nan, 30)
+    assert goal.marks == [30] and goal.text(str) == "au plus 30"
+    assert ResponseGoal("y", "range", 1, np.nan, 3).marks == [1, 3]
+
+
+def test_confirmation_of_a_simulation_does_not_ask_for_three_runs():
+    answer = assess_confirmation([10], predicted_mean=10, prediction_low=9, prediction_high=11, deterministic=True)
+    assert answer.status == "Confirmé" and "essai" not in answer.message

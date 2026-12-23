@@ -25,6 +25,7 @@ def assess_confirmation(
     prediction_low: float | None = None,
     prediction_high: float | None = None,
     practical_tolerance: float | None = None,
+    deterministic: bool = False,
 ) -> ConfirmationAssessment:
     """Compare la moyenne des mesures à la prévision.
 
@@ -62,7 +63,17 @@ def assess_confirmation(
         status = "Informatif"
         message = "La moyenne mesurée est comparée à la prévision, mais aucun critère d'acceptation n'est disponible."
 
-    if len(array) < 3:
+    if deterministic:
+        if status == "À investiguer":
+            message = (
+                "Le calcul s'écarte de la prévision : le modèle est trop simple à cet endroit. Ajoutez des calculs "
+                "autour de ce réglage, ou vérifiez le maillage et les réglages transmis."
+            )
+        elif status == "Confirmé":
+            message = "Le calcul est compatible avec la prévision du modèle."
+        else:
+            message = "Le calcul est comparé à la prévision, mais l'erreur du modèle n'est pas connue."
+    elif len(array) < 3:
         message += " Trois essais au moins rendent cette vérification plus sûre."
 
     return ConfirmationAssessment(

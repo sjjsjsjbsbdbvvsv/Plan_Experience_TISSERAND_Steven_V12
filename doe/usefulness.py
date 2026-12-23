@@ -99,7 +99,8 @@ def effect_size(result: DOEModelResult, factor: str, visible: set[Term]) -> Effe
         if result.has_curved_scale:
             means = result.predict_physical(frame)["mean"].to_numpy().reshape(shape).mean(axis=1)[:, 0]
             gaps = np.array([abs(means[b] - means[a]) for a, b in combinations(range(len(levels)), 2)])
-            margins = np.full(len(gaps), np.nan)
+            error = result.fit_statistics["Erreur_prevision"] if result.config.deterministic else np.nan
+            margins = np.full(len(gaps), 2 * error)
         else:
             matrix = result.physical_matrix(frame).reshape(shape).mean(axis=1)
             contrasts = np.array([matrix[b] - matrix[a] for a, b in combinations(range(len(levels)), 2)])

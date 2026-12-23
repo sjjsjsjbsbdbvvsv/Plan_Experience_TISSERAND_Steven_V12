@@ -337,7 +337,7 @@ def runs_chart(
     for row, (response, result) in enumerate(models.items()):
         values = result.clean_original[response].to_numpy(dtype=float)
         goal = goals.get(response)
-        limits = sorted({goal.lower, goal.upper} if goal.goal == "target" else {goal.target}) if goal else []
+        limits = sorted({goal.lower, goal.upper} if goal.goal == "target" else set(goal.marks)) if goal else []
         order = np.arange(1, len(values) + 1)
         box = (left, pen.drawing.height - (row + 1) * row_height + 12, width - left - 6, high)
         panel = _Panel(pen, box, (0.4, len(values) + 0.6), _padded(np.append(values, limits), 0.1))
@@ -450,6 +450,7 @@ def quality_charts(
     gap, left = 26.0, 34.0
     size = (width - 2 * left - gap) / 2
     high = 128.0
+    run = "calcul" if result.config.deterministic else "essai"
     fitted = np.asarray(result.model.fittedvalues, dtype=float)
     observed = np.asarray(result.model.model.endog, dtype=float)
     transformed = result.transform not in (None, 1)
@@ -498,7 +499,7 @@ def quality_charts(
     for column, (values, title, name) in enumerate(
         [
             (fitted, "Écarts selon la valeur calculée", f"Calculé par le modèle, {scale}"),
-            (numbers.astype(float), "Écarts dans l'ordre des essais", "Numéro de ligne de l'essai"),
+            (numbers.astype(float), f"Écarts dans l'ordre des {run}s", f"Numéro du {run}" if run == "calcul" else "Numéro de ligne de l'essai"),
         ]
     ):
         panel = _Panel(pen, box(1, column), _padded(values), vertical)
@@ -515,7 +516,7 @@ def quality_charts(
                 pen.text(
                     px - 5 if near_edge else px + 5,
                     py - 2.5,
-                    f"essai {number}",
+                    f"{run} {number}",
                     anchor="end" if near_edge else "start",
                 )
     return pen.drawing
@@ -973,11 +974,13 @@ def optimum_chart(
         y0 = top - header - (row + 1) * row_height + 16
         name = f"{with_unit(response, units.get(response, ''))} : {measure_text(best, useful_digits(result.clean_original[response]))} prévu"
         pen.text(0, y0 + high + 5, name, size=NORMAL, bold=True, width=width * 0.6)
-        if goal is not None and limits[0] <= goal.target <= limits[1]:
+        marks = [mark for mark in goal.marks if limits[0] <= mark <= limits[1]] if goal is not None else []
+        if marks:
+            what = "limite demandée" if goal.goal == "range" else "valeur visée"
             pen.text(
                 width,
                 y0 + high + 5,
-                f"pointillé : valeur visée, {french_number(goal.target, 4)}",
+                f"pointillé : {what}, {' et '.join(french_number(mark, 4) for mark in marks)}",
                 color=theme.ink_soft,
                 anchor="end",
             )
@@ -997,8 +1000,8 @@ def optimum_chart(
                 ]
             panel = _Panel(pen, (left + column * (size + gap), y0, size, high), x_range, limits)
             panel.frame(x_ticks=labels, show_y=column == 0, y_count=4)
-            if goal is not None and limits[0] <= goal.target <= limits[1]:
-                ends = [panel.at(place, goal.target) for place in x_range]
+            for mark in marks:
+                ends = [panel.at(place, mark) for place in x_range]
                 pen.line(ends, theme.ink_soft, 0.9, [4, 3])
             chosen = float(levels.index(setting[factor])) if categorical else float(setting[factor])
             pen.line([panel.at(chosen, limits[0]), panel.at(chosen, limits[1])], theme.accent, 1.0)
@@ -1035,9 +1038,9 @@ def prediction_chart(
         extent += [low, high]
     if confirmation is not None:
         extent.append(confirmation.observed_mean)
-    show_target = goal is not None
-    if show_target:
-        extent.append(goal.target)
+    marks = goal.marks if goal is not None else []
+    extent += marks
+    simulated = result.config.deterministic
     lines = 2 + (confirmation is not None)
     step, left = 23.0, 112.0
     pen = _Pen(width, 30 + step * lines + 14, theme)
@@ -1072,17 +1075,17 @@ def prediction_chart(
     pen.dot(panel.at(float(prediction["mean"]), 0)[0], y, theme.brand, 4.2, 1.3)
     if confirmation is not None:
         y = height(2)
-        label = "Essai de confirmation" if confirmation.n == 1 else f"Moyenne de {confirmation.n} essais"
+        label = "Calcul de vérification" if simulated else "Essai de confirmation" if confirmation.n == 1 else f"Moyenne de {confirmation.n} essais"
         pen.text(left - 8, y - 2.6, label, size=NORMAL, anchor="end", width=left - 8)
         x = panel.at(confirmation.observed_mean, 0)[0]
         pen.dot(x, y, theme.accent, 4.2, 1.3)
-    if show_target:
-        x = panel.at(goal.target, 0)[0]
+    for mark in marks:
+        x = panel.at(mark, 0)[0]
         pen.line([(x, panel.y), (x, panel.y + panel.height + 3)], theme.ink_soft, 0.9, [4, 3])
         pen.text(
             min(max(x, left + 30), width - 40),
             panel.y + panel.height + 6,
-            f"visé : {french_number(goal.target, 4)}",
+            f"{'limite' if goal.goal == 'range' else 'visé'} : {french_number(mark, 4)}",
             color=theme.ink_soft,
             anchor="middle",
         )

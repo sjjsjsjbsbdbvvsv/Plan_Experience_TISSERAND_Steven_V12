@@ -256,7 +256,7 @@ def study_values(analysis: Any, response: str) -> dict[str, Any]:
     """Chiffres d'une étude mesurée. Le réglage est celui que montre l'écran, déjà arrondi."""
     study, best = analysis.study, analysis.best()
     row = dict(best["settings"])
-    limited = any(item["goal"] == "target" or item["limit"] is not None for item in study["responses"])
+    limited = any(item["goal"] in {"target", "limit"} or item["limit"] is not None for item in study["responses"])
     for item in best["predictions"]:
         row[f"Prediction_{item['response']}"] = item["mean"]
         row[f"Desirabilite_{item['response']}"] = best["notes"][item["response"]]

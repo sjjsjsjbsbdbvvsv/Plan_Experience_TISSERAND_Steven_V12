@@ -10,7 +10,7 @@ from scipy import stats
 
 from .diagnostics import DiagnosticResult
 from .interactions import CLEAR, InteractionPair
-from .modeling import DOEModelResult
+from .modeling import DOEModelResult, inverse_transform
 
 BLUE = "#1769c2"
 BLUE_DARK = "#0b4f9c"
@@ -366,8 +366,8 @@ def normal_plot_standardized_effects(result: DOEModelResult) -> go.Figure:
 
 
 def observed_vs_predicted(result: DOEModelResult) -> go.Figure:
-    observed = np.asarray(result.model.model.endog, dtype=float)
-    predicted = np.asarray(result.model.fittedvalues, dtype=float)
+    observed = inverse_transform(result.model.model.endog, result.transform)
+    predicted = inverse_transform(result.model.fittedvalues, result.transform)
     minimum = float(min(np.min(observed), np.min(predicted)))
     maximum = float(max(np.max(observed), np.max(predicted)))
     padding = max((maximum - minimum) * 0.04, 1e-6)
@@ -540,11 +540,13 @@ def main_effects_plot(
             summary["ci"] = critical * np.sqrt(pooled_mse / summary["count"].clip(lower=1))
         else:
             summary["ci"] = critical * summary["std"] / np.sqrt(summary["count"].clip(lower=1))
+        # Un calcul n'a pas de hasard : aucune barre d'incertitude à montrer.
+        simulated = model_result is not None and model_result.config.deterministic
         figure.add_trace(
             go.Scatter(
                 x=summary[factor].astype(str),
                 y=summary["mean"],
-                error_y={"type": "data", "array": summary["ci"], "visible": True, "color": GRAY},
+                error_y={"type": "data", "array": summary["ci"], "visible": not simulated, "color": GRAY},
                 mode="lines+markers",
                 line={"color": BLUE, "width": 2},
                 marker={"color": ORANGE, "size": 10, "line": {"color": "#b45309", "width": 1}},

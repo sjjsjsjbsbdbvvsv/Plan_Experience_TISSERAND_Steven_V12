@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from itertools import product
 from typing import Literal
@@ -9,11 +10,17 @@ import pandas as pd
 
 from .modeling import DOEModelResult
 
-GoalType = Literal["minimize", "maximize", "target"]
+GoalType = Literal["minimize", "maximize", "target", "range"]
 
 
 @dataclass(slots=True)
 class ResponseGoal:
+    """Ce qu'on attend d'une réponse.
+
+    ``range`` est une exigence à respecter, sans chercher mieux : ``lower`` et ``upper`` peuvent être
+    infinis. ``cautious`` demande alors que la marge d'erreur de la prévision tienne aussi dans les limites.
+    """
+
     response: str
     goal: GoalType
     lower: float
@@ -21,6 +28,21 @@ class ResponseGoal:
     upper: float
     weight: float = 1.0
     importance: float = 1.0
+    cautious: bool = False
+
+    @property
+    def marks(self) -> list[float]:
+        """Valeurs à tracer sur un graphique."""
+        values = [self.lower, self.upper] if self.goal == "range" else [self.target]
+        return [float(value) for value in values if np.isfinite(value)]
+
+    def text(self, write: Callable[[float], str]) -> str:
+        """La valeur visée ou la limite, en mots."""
+        if self.goal != "range":
+            return write(self.target)
+        if len(self.marks) == 2:
+            return f"{write(self.lower)} à {write(self.upper)}"
+        return f"au plus {write(self.upper)}" if np.isfinite(self.upper) else f"au moins {write(self.lower)}"
 
 
 def individual_desirability(values: np.ndarray, goal: ResponseGoal) -> np.ndarray:
@@ -61,6 +83,8 @@ def individual_desirability(values: np.ndarray, goal: ResponseGoal) -> np.ndarra
         )
         desirability = np.where(values <= goal.target, left, right)
         desirability = np.where(np.isclose(values, goal.target), 1.0, desirability)
+    elif goal.goal == "range":
+        desirability = ((values >= goal.lower) & (values <= goal.upper)).astype(float)
     else:
         raise ValueError(f"Objectif inconnu : {goal.goal}")
 
@@ -150,23 +174,67 @@ def _factor_masks(result: DOEModelResult) -> tuple[np.ndarray, np.ndarray]:
     )
 
 
+def _excess(low: np.ndarray, high: np.ndarray, goal: ResponseGoal) -> np.ndarray:
+    """De combien une prévision sort des limites, dans l'unité de la réponse."""
+    below = goal.lower - low if goal.goal != "minimize" else np.zeros(len(low))
+    above = high - goal.upper if goal.goal != "maximize" else np.zeros(len(high))
+    return np.nan_to_num(np.maximum(0.0, np.maximum(below, above)), nan=np.inf)
+
+
 def _score(
     candidates: pd.DataFrame, models: dict[str, DOEModelResult], goals: list[ResponseGoal]
 ) -> pd.DataFrame:
-    """Ajoute à chaque réglage ses prévisions et sa désirabilité."""
+    """Ajoute à chaque réglage ses prévisions, sa désirabilité et ce qui dépasse des limites."""
     scored = candidates.copy()
+    excess = np.zeros(len(scored))
+    room = np.full(len(scored), np.inf)
     weighted_log = np.zeros(len(scored))
     total_importance = 0.0
     for goal in goals:
-        mean = models[goal.response].predict_physical(candidates)["mean"].to_numpy(dtype=float)
+        model = models[goal.response]
+        table = model.predict_physical(candidates)
+        mean = table["mean"].to_numpy(dtype=float)
         desirability = np.nan_to_num(individual_desirability(mean, goal))
+        spread = float(np.ptp(model.clean_original[goal.response].to_numpy(dtype=float))) or 1.0
+        low = high = mean
+        if goal.goal == "range":
+            if goal.cautious:
+                low, high = prediction_bounds(model, table)
+            room = np.minimum(room, np.minimum(low - goal.lower, goal.upper - high) / spread)
+        excess += (_excess(low, high, goal) / spread) ** 2
         scored[f"Prediction_{goal.response}"] = mean
         scored[f"Desirabilite_{goal.response}"] = desirability
         importance = max(float(goal.importance), 1e-9)
         weighted_log += importance * np.log(np.clip(desirability, 1e-12, 1.0))
         total_importance += importance
     scored["Desirabilite_globale"] = np.exp(weighted_log / total_importance)
+    scored["Depassement"] = np.sqrt(excess)
+    scored["Marge"] = np.where(np.isfinite(room), room, 0.0)
     return scored
+
+
+def prediction_bounds(model: DOEModelResult, table: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+    """Marge d'erreur d'un nouvel essai ou d'un nouveau calcul, réduite à la prévision si elle est inconnue."""
+    mean = table["mean"].to_numpy(dtype=float)
+    if model.config.deterministic:
+        low, high = model.likely_range(mean)
+    else:
+        low, high = table["obs_ci_lower"].to_numpy(dtype=float), table["obs_ci_upper"].to_numpy(dtype=float)
+    return np.where(np.isfinite(low), low, mean), np.where(np.isfinite(high), high, mean)
+
+
+def _best_first(scored: pd.DataFrame) -> pd.DataFrame:
+    """D'abord les limites, puis les objectifs, puis la distance aux limites."""
+    return scored.sort_values(
+        ["Depassement", "Desirabilite_globale", "Marge"], ascending=[True, False, False], kind="stable"
+    )
+
+
+def score_settings(
+    models: dict[str, DOEModelResult], goals: list[ResponseGoal], settings: pd.DataFrame
+) -> pd.DataFrame:
+    """Note des réglages choisis, du meilleur au moins bon."""
+    return _best_first(_score(settings, models, goals)).reset_index(drop=True)
 
 
 def _refine(
@@ -183,7 +251,7 @@ def _refine(
     low, high = _shared_domain(models)
     mixture, integer = _factor_masks(first)
     for width in (0.1, 0.03, 0.01, 0.003, 0.001):
-        starts = scored.nlargest(5, "Desirabilite_globale")
+        starts = _best_first(scored).head(5)
         nearby = starts.loc[starts.index.repeat(200), first.factors].reset_index(drop=True)
         values = nearby[names].to_numpy(dtype=float)
         # Un facteur sur deux reste en place, ce qui permet de longer une frontière.
@@ -213,7 +281,7 @@ def optimize_responses(
     )
     factors = next(iter(models.values())).factors
     best = (
-        scored.sort_values("Desirabilite_globale", ascending=False)
+        _best_first(scored)
         .drop_duplicates(factors)
         .head(top_n)
         .reset_index(drop=True)

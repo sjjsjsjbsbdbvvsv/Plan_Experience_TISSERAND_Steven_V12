@@ -40,5 +40,11 @@
   "caution": "Plages d'une étude sur trois supports. Indiquez l'épaisseur que vous visez et respectez les limites de votre pistolet.",
   "source": "Šolić et coll., Applied Sciences, 2025", "url": "https://doi.org/10.3390/app15020673",
   "factors": [["Courant", "µA", 20, 100], ["Tension", "kV", 20, 100], ["Support", "", ["Acier", "Acier galvanisé", "Aluminium"]]],
-  "responses": [["Épaisseur", "µm", "target"]]}
+  "responses": [["Épaisseur", "µm", "target"]]},
+ {"id": "structure", "domain": "Calcul de structure", "title": "Alléger une pièce plastique qui doit tenir",
+  "goal": "regler", "maximum_runs": 30, "simulation": true, "checked": false,
+  "caution": "Exemple à remplacer par vos cotes : ces plages ne viennent pas d'une étude publiée. Donnez la contrainte et la déformation de votre cahier des charges, avec la sécurité que vous appliquez d'habitude. Vérifiez aussi que la pièce reste moulable.",
+  "source": "", "url": "",
+  "factors": [["Épaisseur", "mm", 2, 3], ["Hauteur de nervure", "mm", 4, 9], ["Épaisseur de nervure", "mm", 1, 1.8]],
+  "responses": [["Masse", "g", "minimize"], ["Contrainte maximale", "MPa", "limit"], ["Déformation maximale", "mm", "limit"]]}
 ]

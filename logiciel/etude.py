@@ -90,6 +90,8 @@ def blank_factor() -> dict[str, Any]:
 def blank_response() -> dict[str, Any]:
     return {
         "name": "", "unit": "", "goal": "minimize", "limit": None, "target": None, "tolerance": None,
+        # Au moins cette valeur, quand on demande seulement de respecter une limite.
+        "floor": None,
         # Plus petit écart qui compte pour l'utilisateur. Facultatif.
         "useful": None,
     }  # fmt: skip
@@ -152,13 +154,14 @@ def clean_description(study: dict[str, Any], sent: dict[str, Any]) -> dict[str, 
         result["responses"] = []
         for position, item in enumerate(sent["responses"][:6], start=1):
             label = _clean_text(item.get("name")) or f"Mesure {position}"
-            goal = item.get("goal") if item.get("goal") in {"minimize", "maximize", "target"} else "minimize"
+            goal = item.get("goal") if item.get("goal") in {"minimize", "maximize", "target", "limit"} else "minimize"
             result["responses"].append(
                 {
                     "name": _clean_text(item.get("name")),
                     "unit": _clean_text(item.get("unit"), 20),
                     "goal": goal,
                     "limit": number(item.get("limit"), f"{label}, limite", False) if goal != "target" else None,
+                    "floor": number(item.get("floor"), f"{label}, au moins", False) if goal == "limit" else None,
                     "target": number(item.get("target"), f"{label}, valeur visée", False)
                     if goal == "target"
                     else None,
@@ -220,6 +223,12 @@ def missing_items(study: dict[str, Any]) -> list[dict[str, str]]:
                 add(f"responses.{index}.target", f"{label} : donnez la valeur visée.")
             if not response["tolerance"] or response["tolerance"] <= 0:
                 add(f"responses.{index}.tolerance", f"{label} : donnez une tolérance plus grande que 0.")
+        if response["goal"] == "limit":
+            low, high = response.get("floor"), response["limit"]
+            if low is None and high is None:
+                add(f"responses.{index}.limit", f"{label} : donnez la limite à respecter.")
+            elif low is not None and high is not None and low >= high:
+                add(f"responses.{index}.floor", f"{label} : « au moins » doit être plus petit que « au plus ».")
         if response.get("useful") is not None and response["useful"] <= 0:
             add(f"responses.{index}.useful", f"{label} : l'écart qui compte doit être plus grand que 0.")
     if not study["factors"]:
@@ -461,7 +470,7 @@ def case_study(identifier: str) -> dict[str, Any]:
     study = blank_study()
     study["name"] = f"{case['domain']} : {case['title'][0].lower()}{case['title'][1:]}"
     study["case"] = {key: case[key] for key in ("domain", "caution", "source", "url")}
-    study["needs"] |= {key: case[key] for key in ("goal", "maximum_runs", "extremes_risky") if key in case}
+    study["needs"] |= {key: case[key] for key in ("goal", "maximum_runs", "extremes_risky", "simulation") if key in case}
     study["factors"] = []
     for name, unit, *values in case["factors"]:
         factor = {**blank_factor(), "name": name, "unit": unit}
@@ -492,7 +501,9 @@ def _check_shape(study: dict[str, Any]) -> None:
     for factor in study["factors"]:
         _ = [factor[key] for key in blank_factor()]
     for response in study["responses"]:
+        # Ajoutés après la première version : une étude plus ancienne ne les a pas.
         response.setdefault("useful", None)
+        response.setdefault("floor", None)
         _ = [response[key] for key in blank_response()]
     if study["runs"] and not study["plan"]["metadata"]:
         raise ValueError("Plan absent")

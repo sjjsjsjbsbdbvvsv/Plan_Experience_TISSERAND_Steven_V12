@@ -1563,7 +1563,7 @@
         "valeur": true
        }
       ],
-      "texte": "Le modèle prévoit {prevision} pour « {reponse} ». Vérifiez-le par quelques calculs en dehors du plan. L'erreur habituelle du modèle est d'environ {erreur_prevision}. Une simulation ne remplace pas un essai réel sur la machine."
+      "texte": "Le modèle prévoit {prevision} pour « {reponse} ». Lancez le calcul à ce réglage pour le vérifier. L'erreur habituelle du modèle est d'environ {erreur_prevision}. Une simulation ne remplace pas un essai réel sur la machine."
      },
      {
       "id": "confirme",

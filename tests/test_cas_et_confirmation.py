@@ -19,9 +19,10 @@ def session(tmp_path):
 @pytest.mark.parametrize("case", use_cases(), ids=lambda case: case["id"])
 def test_every_use_case_leads_to_a_plan(session, case):
     study = session.do_new(f"cas:{case['id']}")["study"]
-    # Seule une valeur visée peut manquer : le logiciel ne la connaît pas.
-    assert all("target" in item["field"] or "tolerance" in item["field"] for item in missing_items(study))
-    responses = [{**r, **({"target": 80, "tolerance": 5} if r["goal"] == "target" else {})} for r in study["responses"]]
+    # Seule une exigence peut manquer : le logiciel ne connaît pas le cahier des charges.
+    assert all(item["field"].endswith(("target", "tolerance", "limit")) for item in missing_items(study))
+    given = {"target": {"target": 80, "tolerance": 5}, "limit": {"limit": 30}}
+    responses = [{**r, **given.get(r["goal"], {})} for r in study["responses"]]
     session.do_describe({"responses": responses})
     best = session.do_advice()["options"][0]
     assert best["runs"] <= case["maximum_runs"]
@@ -29,7 +30,9 @@ def test_every_use_case_leads_to_a_plan(session, case):
 
 
 def test_use_case_least_checked_says_so():
-    assert [case["id"] for case in use_cases() if not case["checked"]] == ["injection"]
+    assert [case["id"] for case in use_cases() if not case["checked"]] == ["injection", "structure"]
+    # Sans étude publiée derrière lui, un exemple doit le dire.
+    assert all(case["source"] or "ne viennent pas d'une étude" in case["caution"] for case in use_cases())
 
 
 def test_prediction_of_a_model_that_misses_an_effect_must_be_confirmed(session):

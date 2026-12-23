@@ -15,10 +15,10 @@ from doe.formatting import measure_text
 from doe.reporting import Chapter
 
 from .etude import UserError, advice_for
-from .resultats import BAD, FREE, GOOD, Analysis, has_limit
+from .resultats import BAD, FREE, GOOD, Analysis, has_limit, limits_text, within
 
 LONGEST_ANSWER = 1000
-_GOALS = {"minimize": "La plus petite valeur", "maximize": "La plus grande valeur", "target": "Une valeur précise"}
+_GOALS = {"minimize": "La plus petite valeur", "maximize": "La plus grande valeur", "target": "Une valeur précise", "limit": "Respecter une limite"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,12 +141,7 @@ def _measure(value: float, unit: str, digits: int) -> str:
 
 def _wanted(response: dict[str, Any]) -> dict[str, str]:
     unit = response["unit"]
-    if response["goal"] == "target":
-        limit = f"{_value(response['target'], unit)}, à ± {_value(response['tolerance'], unit)}"
-    elif response["limit"] is not None:
-        limit = f"{'Au plus' if response['goal'] == 'minimize' else 'Au moins'} {_value(response['limit'], unit)}"
-    else:
-        limit = "Aucune"
+    limit = limits_text(response, lambda value: _value(value, unit)) if has_limit(response) else "Aucune"
     row = {"Mesure": response["name"], "Recherché": _GOALS[response["goal"]], "Limite demandée": limit}
     if response.get("useful"):
         row["Écart qui compte"] = _value(response["useful"], unit)
@@ -247,7 +242,7 @@ def _runs_chapter(study: dict[str, Any], analysis: Analysis, facts: list[tuple[s
         }
         if any(map(has_limit, study["responses"])):
             measured = values.dropna()
-            inside = sum(_inside(response, value) for value in measured)
+            inside = sum(within(response, value) for value in measured)
             row["Dans la limite"] = f"{inside} sur {len(measured)}" if has_limit(response) else "–"
         rows.append(row)
     missing = [i for i, run in enumerate(study["runs"], 1) if None in run["values"]]
@@ -267,45 +262,56 @@ def _runs_chapter(study: dict[str, Any], analysis: Analysis, facts: list[tuple[s
     )
 
 
-def _inside(response: dict[str, Any], value: float) -> bool:
-    if response["goal"] == "target":
-        return abs(value - response["target"]) <= response["tolerance"]
-    if response["limit"] is None:
-        return True
-    return value <= response["limit"] if response["goal"] == "minimize" else value >= response["limit"]
-
-
 def _verdict(study: dict[str, Any], analysis: Analysis, best: dict[str, Any], checks: list[dict[str, Any]]) -> str:
     """La réponse à la question de départ, en une phrase."""
     if not any(conclusion.ranking for conclusion in analysis.conclusions.values()):
         return "L'étude ne démontre l'effet d'aucun réglage : elle ne permet pas de conseiller un changement."
     if not best["trusted"]:
-        return "Le calcul propose un réglage, mais il prévoit mal un nouvel essai : ce n'est qu'une piste à vérifier."
+        new = "nouveau calcul" if study["needs"]["simulation"] else "nouvel essai"
+        return f"Le modèle propose un réglage, mais il prévoit mal un {new} : ce n'est qu'une piste à vérifier."
     if any(item["status"] == BAD for item in best["predictions"]):
         start = "Aucun réglage ne tient toutes les limites demandées ; celui-ci s'en approche le plus"
     elif any(map(has_limit, study["responses"])):
         start = "Un réglage tient les limites demandées, d'après le calcul"
     else:
         start = "L'étude permet de conseiller un réglage"
+    if study["needs"]["simulation"]:
+        return _simulation_verdict(start, checks)
     if any(item.get("confirmed") is False for item in checks):
         return f"{start}, mais les essais de confirmation s'écartent de la prévision."
     if any(item["count"] and not item["within_limit"] for item in checks) and "tient les" in start:
         return f"{start}, mais une limite est dépassée lors des essais de confirmation."
     if all(item.get("confirmed") for item in checks):
         return f"{start}. Les essais de confirmation l'ont vérifié."
-    if study["needs"]["simulation"]:
-        return f"{start}. Il reste à le vérifier par des calculs en dehors du plan."
     return f"{start}. Il reste à le confirmer par des essais."
+
+
+def _simulation_verdict(start: str, checks: list[dict[str, Any]]) -> str:
+    if any(item.get("confirmed") is False for item in checks):
+        return f"{start}, mais le calcul de vérification s'écarte de la prévision."
+    if any(item["count"] and not item["within_limit"] for item in checks) and "tient les" in start:
+        return f"{start}, mais une limite est dépassée lors du calcul de vérification."
+    if all(item.get("confirmed") for item in checks):
+        return f"{start}. Le calcul lancé à ce réglage l'a vérifié."
+    return f"{start}. Il reste à lancer le calcul à ce réglage pour le vérifier."
 
 
 def _next_steps(study: dict[str, Any], analysis: Analysis, checks: list[dict[str, Any]]) -> list[str]:
     """Suites à donner. Le réglage étant déjà trouvé, « cherchez-le » devient « vérifiez-le »."""
     if any(item.get("confirmed") is False for item in checks):
-        ready = "Cherchez pourquoi les essais de confirmation s'écartent avant d'appliquer ce réglage."
+        ready = (
+            "Ajoutez des calculs autour de ce réglage : le modèle y est trop simple."
+            if study["needs"]["simulation"]
+            else "Cherchez pourquoi les essais de confirmation s'écartent avant d'appliquer ce réglage."
+        )
     elif all(item.get("confirmed") and item["within_limit"] for item in checks):
-        ready = "Le réglage conseillé peut être appliqué."
+        ready = (
+            "Le réglage conseillé est vérifié par le calcul. Une pièce réelle reste à essayer avant la production."
+            if study["needs"]["simulation"]
+            else "Le réglage conseillé peut être appliqué."
+        )
     elif study["needs"]["simulation"]:
-        ready = "Vérifiez le réglage conseillé par quelques calculs en dehors du plan."
+        ready = "Lancez le calcul au réglage conseillé, puis comparez-le à la prévision."
     else:
         ready = "Faites trois essais au réglage conseillé, puis comparez-les à la prévision."
     names: dict[str, list[str]] = {}
@@ -339,7 +345,7 @@ def _closing_chapter(
             }.get(expected["status"], "Tenue en moyenne, sans marge sûre"),
         }
         if any(item["count"] for item in checks):
-            row["Essais de confirmation"] = (
+            row["Calcul de vérification" if study["needs"]["simulation"] else "Essais de confirmation"] = (
                 f"{_measure(check['observed'], check['unit'], check['digits'])} en moyenne sur {check['count']}" if check["count"] else "–"
             )
         rows.append(row)
@@ -356,7 +362,7 @@ def _closing_chapter(
         "conclusion",
         "Conclusion",
         lead=verdict,
-        bullets=[*doubts, ranges],
+        bullets=[*best["blocking"], *doubts, ranges],
         facts=facts,
         table=rows if proved else [],
     )

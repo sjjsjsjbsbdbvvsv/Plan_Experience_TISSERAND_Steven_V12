@@ -73,7 +73,7 @@ def _with_unit(text: str, unit: str) -> str:
 def _visible_terms(result: DOEModelResult) -> set[Term] | None:
     """Termes démontrés, ou ``None`` si les essais ne permettent pas d'en juger."""
     if result.config.deterministic:
-        error = result.fit_statistics["Erreur_prevision"]
+        error = result.fit_statistics["Erreur_modele"]
         if not np.isfinite(error):
             return None
         effects = result.coefficients.set_index("Terme")["Effet_2xCoef"].abs()
@@ -222,11 +222,17 @@ def conclude(
     if visible is None:
         return Conclusion(
             UNUSABLE,
-            ["Il y a autant d'inconnues que d'essais : rien ne permet de séparer un effet du hasard."],
+            [
+                "Il y a autant d'inconnues que de calculs : rien ne permet de vérifier le modèle."
+                if result.config.deterministic
+                else "Il y a autant d'inconnues que d'essais : rien ne permet de séparer un effet du hasard."
+            ],
             [],
             [],
             [],
-            "Refaites les mêmes essais une seconde fois, dans un nouvel ordre tiré au sort.",
+            "Ajoutez des calculs à d'autres réglages : relancer les mêmes n'apprendrait rien."
+            if result.config.deterministic
+            else "Refaites les mêmes essais une seconde fois, dans un nouvel ordre tiré au sort.",
         )
 
     # Une paire remise dans le modèle compte aussi si elle est démontrée, jamais si elle est confondue.
@@ -236,7 +242,8 @@ def conclude(
     visible |= {
         (a.first, a.second)
         for a in interactions
-        if a.status == CLEAR and a.p <= result.config.alpha / tested
+        # Un calcul n'a pas de hasard : une interaction plus grande que l'erreur du modèle suffit.
+        if a.status == CLEAR and (result.config.deterministic or a.p <= result.config.alpha / tested)
     }
     active = [factor for factor in result.factors if any(factor in term for term in visible)]
     active.sort(key=lambda factor: -abs(_mean_change(result, factor)[0]))
@@ -291,7 +298,11 @@ def conclude(
         limit = _with_unit(french_number(useful), unit)
         return Conclusion(
             RELIABLE,
-            [f"Les essais sont assez précis pour voir un effet de {limit}, et il n'y en a pas."],
+            [
+                f"Le modèle est assez précis pour voir un effet de {limit}, et il n'y en a pas."
+                if result.config.deterministic
+                else f"Les essais sont assez précis pour voir un effet de {limit}, et il n'y en a pas."
+            ],
             [f"Aucun réglage ne change {result.response} d'au moins {limit} en moyenne dans les plages essayées."],
             [],
             [],
@@ -306,12 +317,14 @@ def conclude(
         confidence = CAREFUL
     else:
         confidence = RELIABLE
-        reasons = ["Le modèle décrit bien les essais et prévoit correctement ceux qu'on lui cache."]
+        runs = "calculs" if result.config.deterministic else "essais"
+        reasons = [f"Le modèle décrit bien les {runs} et prévoit correctement ceux qu'on lui cache."]
     unseen_hard = [name for name in result.config.hard_factors if name in not_seen]
     if active and unseen_hard and result.split_plot is not None:
         reasons.append(_hard_precision(result, unseen_hard))
     if not active:
-        findings = ["Aucun réglage n'a d'effet démontré sur les essais réalisés.", *_leading(result)]
+        done = "calculs réalisés" if result.config.deterministic else "essais réalisés"
+        findings = [f"Aucun réglage n'a d'effet démontré sur les {done}.", *_leading(result)]
     next_step = _next_step(
         result, active, bool(unclear), curved, stop, simplified is None, bool(outliers) and not holds
     )
@@ -327,7 +340,8 @@ def conclude(
     ) and not any(sizes[name].verdict == OPEN for name in not_seen):
         next_step = (
             "Aucun effet démontré n'atteint votre seuil : choisissez surtout les réglages les moins chers "
-            "ou les plus rapides, puis confirmez par trois essais."
+            "ou les plus rapides, puis "
+            + ("vérifiez par un calcul." if result.config.deterministic else "confirmez par trois essais.")
         )
     return Conclusion(
         confidence,
@@ -462,16 +476,20 @@ def _doubts(
     statistics = result.fit_statistics
     predicted, adjusted = statistics["R2_predit"], statistics["R2_ajuste"]
     reasons = []
+    simulated = result.config.deterministic
     if len(outliers) == 1:
         reasons.append(f"L'essai {outliers[0]} s'écarte nettement des autres : vérifiez sa mesure.")
     elif outliers:
         listed = ", ".join(outliers)
         reasons.append(f"Les essais {listed} s'écartent nettement des autres : vérifiez leurs mesures.")
+    if not any_effect and simulated:
+        reasons.append("Les écarts entre calculs ne dépassent pas l'erreur du modèle.")
+        return reasons, True
     if not any_effect:
         reasons.append(
             "Trop peu d'essais pour trancher : il en reste à peine pour mesurer le hasard, donc même un "
             "grand effet pourrait passer inaperçu."
-            if _error_freedom(result) <= 3 and not result.config.deterministic
+            if _error_freedom(result) <= 3
             else "Les écarts mesurés restent dans la variation normale des mesures."
         )
         return reasons, True
@@ -485,14 +503,18 @@ def _doubts(
     elif np.isfinite(predicted) and predicted < 0:
         reasons.append("Le modèle prévoit moins bien que la simple moyenne : n'utilisez pas ses prévisions.")
     elif np.isfinite(predicted) and adjusted - predicted > 0.2:
-        reasons.append("Le modèle colle aux essais mais prévoit nettement moins bien.")
+        reasons.append(
+            f"Le modèle colle aux {'calculs' if simulated else 'essais'} mais prévoit nettement moins bien."
+        )
     elif np.isfinite(predicted) and predicted < 0.5:
         reasons.append(
-            "Le modèle prévoit moins de la moitié des écarts d'un essai nouveau : les effets sont réels, "
+            f"Le modèle prévoit moins de la moitié des écarts d'un {'calcul' if simulated else 'essai'} "
+            "nouveau : les effets sont réels, "
             "mais les prévisions restent imprécises."
         )
     elif not np.isfinite(predicted) and result.lenth is None:
-        reasons.append("Ces essais ne permettent pas de vérifier si le modèle sait prévoir.")
+        runs = "calculs" if simulated else "essais"
+        reasons.append(f"Ces {runs} ne permettent pas de vérifier si le modèle sait prévoir.")
     if _is_curved(result):
         reasons.append("La réponse est courbe entre les extrêmes : le modèle se trompe au milieu des plages.")
     if misses_an_effect(result):
@@ -549,8 +571,15 @@ def _next_step(
         )
     predicted = result.fit_statistics["R2_predit"]
     if not stop and only_model and np.isfinite(predicted) and predicted < 0:
+        if result.config.deterministic:
+            return "Ajoutez des calculs entre les réglages déjà essayés, ou resserrez les plages : le modèle est trop simple."
         return "Répétez les essais pour vérifier ces effets avant de chercher un réglage."
-    if stop and _error_freedom(result) <= 3 and not result.config.deterministic:
+    if stop and result.config.deterministic:
+        return (
+            "Élargissez les plages, ou vérifiez que chaque réglage est bien transmis au calcul. Relancer les "
+            "mêmes calculs n'apprendrait rien."
+        )
+    if stop and _error_freedom(result) <= 3:
         return "Répétez les essais du plan, dans un nouvel ordre tiré au sort : c'est ce qui manque pour trancher."
     if stop:
         return (
@@ -563,5 +592,5 @@ def _next_step(
     if unclear and len(active) > 1:
         return f"Lancez un second plan, plus petit, sur : {names}. Il dira si ces réglages interagissent."
     if result.config.deterministic:
-        return "Cherchez le meilleur réglage, puis vérifiez-le par quelques calculs en dehors du plan."
+        return "Cherchez le meilleur réglage, puis vérifiez-le en lançant le calcul à ce réglage."
     return "Cherchez le meilleur réglage, puis confirmez-le par trois essais."

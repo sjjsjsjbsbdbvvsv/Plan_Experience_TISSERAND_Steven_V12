@@ -39,7 +39,7 @@ from .conclusions import (
 )
 from .confirmation import ConfirmationAssessment
 from .diagnostics import DiagnosticResult
-from .formatting import measure_text, useful_digits
+from .formatting import measure_text, simulation_words, useful_digits
 from .interactions import CLEAR, UNKNOWN, InteractionPair, analyze_interactions
 from .modeling import DOEModelResult, _plain_term
 from .optimization import ResponseGoal
@@ -97,6 +97,8 @@ class _Writer:
 
     def __init__(self, theme: ReportTheme) -> None:
         self.theme = theme
+        # Vrai pendant l'écriture de l'analyse d'une simulation. Les mots de l'utilisateur ne changent jamais.
+        self.simulated = False
         base = ParagraphStyle(
             "Texte",
             fontName=theme.font,
@@ -135,6 +137,7 @@ class _Writer:
         }
 
     def say(self, text: str, style: str = "text") -> Paragraph:
+        text = simulation_words(text) if self.simulated else text
         return Paragraph(escape(printable(text)), self.styles[style])
 
     def bullets(self, texts: Iterable[str]) -> list[Paragraph]:
@@ -146,6 +149,8 @@ class _Writer:
         if frame.empty:
             return [self.say("Non disponible.", "hint")]
         rows = [[_cell(value) for value in row] for row in frame.head(_MOST_ROWS).itertuples(index=False)]
+        if self.simulated:
+            rows = [[simulation_words(cell) for cell in row] for row in rows]
         titles = [str(name) for name in frame.columns]
         size = 7.5 if len(titles) <= 9 else 6.5 if len(titles) <= 13 else 5.5
         wanted = []
@@ -300,6 +305,11 @@ def _anova_step(write: _Writer, result: DOEModelResult) -> list[Flowable]:
             "Une simulation donne toujours la même valeur : il n'y a pas de hasard, donc pas de seuil ni de "
             "valeur p. Les barres se comparent entre elles."
         )
+        if result.transform == "log":
+            hint += (
+                " Ici, chaque réglage multiplie le résultat au lieu de s'y ajouter : le tableau est calculé "
+                "sur le logarithme de la réponse."
+            )
     elif tested.empty:
         answer = "L'ANOVA ne peut pas être calculée : il y a autant d'inconnues que d'essais."
         hint = "Les barres montrent les effets mesurés, sans pouvoir dire lesquels viennent du hasard."
@@ -402,7 +412,9 @@ def _quality_step(
                 _percent(predicted) if np.isfinite(predicted) else "–",
                 "Part prévue sur des essais cachés au modèle",
             ),
-            ("Écart type des erreurs", _cell(figures["RMSE"]), "Écart habituel entre mesure et modèle"),
+            ("Erreur habituelle", _cell(figures["Erreur_prevision"]), "Écart sur un calcul caché au modèle")
+            if result.config.deterministic
+            else ("Écart type des erreurs", _cell(figures["RMSE"]), "Écart habituel entre mesure et modèle"),
         ]
     for line in result.lack_of_fit.itertuples():
         if line.Source == "Manque d'ajustement" and np.isfinite(line.p):
@@ -619,6 +631,7 @@ def _optimum_step(
         "minimize": "Le plus bas possible",
         "maximize": "Le plus haut possible",
         "target": "Au plus près",
+        "range": "Respecter la limite",
     }
     # Sans note de désirabilité, le tableau s'en tient aux prévisions.
     scored = all(f"Desirabilite_{name}" in best for name in responses)
@@ -626,7 +639,7 @@ def _optimum_step(
         {
             "Réponse": with_unit(name, units.get(name, "")),
             "But": words[goals[name].goal] if name in goals else "–",
-            "Valeur visée": float(goals[name].target) if name in goals else np.nan,
+            "Valeur visée": goals[name].text(lambda value: french_number(value, 4)) if name in goals else "–",
             "Prévision": measure_text(
                 float(best[f"Prediction_{name}"]), useful_digits(models[name].clean_original[name])
             ),
@@ -658,21 +671,26 @@ def _prediction_step(
         checked = confirmation.get(response) if best is not None else None
         count = checked.n if checked else 1
         prediction = result.predict_physical(pd.DataFrame([setting])[result.factors], future_n=count).iloc[0]
+        if result.config.deterministic:
+            # Ni hasard ni intervalle : on montre où le vrai calcul devrait tomber.
+            low, high = (float(bound[0]) for bound in result.likely_range([prediction["mean"]]))
+            prediction = prediction.copy()
+            prediction[["obs_ci_lower", "obs_ci_upper"]] = low, high
+            prediction[["mean_ci_lower", "mean_ci_upper"]] = prediction["mean"]
         unit = units.get(response, "")
         mean, low, high = (float(prediction[name]) for name in ("mean", "obs_ci_lower", "obs_ci_upper"))
         digits = useful_digits(result.clean_original[response])
         text = f"{response} : {measure_text(mean, digits)} {unit}".strip() + " attendu"
-        if np.isfinite([low, high]).all():
+        if result.config.deterministic and np.isfinite([low, high]).all():
+            text += (
+                f". Le vrai calcul devrait tomber entre {measure_text(low, digits)} et "
+                f"{measure_text(high, digits)}, d'après l'erreur du modèle."
+            )
+        elif np.isfinite([low, high]).all():
             what = "un nouvel essai" if count == 1 else f"la moyenne de {count} essais"
             text += (
                 f" ; {what} devrait tomber entre {measure_text(low, digits)} et {measure_text(high, digits)} (95 %)."
             )
-        elif result.config.deterministic and np.isfinite(result.fit_statistics["Erreur_prevision"]):
-            error = result.fit_statistics["Erreur_prevision"]
-            if error <= 1e-9 * np.ptp(result.clean_original[response].to_numpy(dtype=float)):
-                text += ". Le modèle retrouve chaque calcul du plan sans erreur."
-            else:
-                text += f", avec une erreur habituelle de {french_number(error)} {unit}".rstrip() + "."
         else:
             text += ". Sa marge d'erreur ne peut pas être calculée avec ces essais."
         block: list[Flowable] = [write.say(text, "answer")]
@@ -707,11 +725,15 @@ def _prediction_step(
         if best is not None
         else "Faute de réglage optimal, la prévision est donnée au milieu des plages. "
     )
-    hint += "Barre foncée : marge sur la moyenne. Barre claire : marge sur de nouveaux essais."
+    simulated = all(result.config.deterministic for result in models.values())
+    hint += (
+        "Barre claire : où le vrai calcul devrait tomber."
+        if simulated
+        else "Barre foncée : marge sur la moyenne. Barre claire : marge sur de nouveaux essais."
+    )
     parts.append(write.say(hint, "hint"))
     if best is not None and not confirmation:
-        simulated = all(result.config.deterministic for result in models.values())
-        what = "quelques calculs en dehors du plan" if simulated else "trois essais de confirmation à ce réglage"
+        what = "lancer le calcul à ce réglage, pour le vérifier" if simulated else "trois essais de confirmation à ce réglage"
         parts.append(write.say(f"Reste à faire : {what}."))
     return parts
 
@@ -894,6 +916,7 @@ def build_pdf_report(
         story.append(PageBreak())
     else:
         story.append(write.say(_plan_text(design, design_metadata, models)))
+    write.simulated = any(result.config.deterministic for result in models.values())
     for index, (response, result) in enumerate(models.items()):
         conclusion, unit = known.get(response), units.get(response, "")
         setting = None if best is None else {name: best[name] for name in result.factors}
@@ -929,6 +952,7 @@ def build_pdf_report(
     else:
         story.append(write.say("Aucune analyse n'a encore été calculée."))
 
+    write.simulated = False
     for number, chapter in enumerate(closing, start=done + 7):
         story += write.step(number, chapter.title, _chapter_parts(write, chapter, runs), 2)
 
@@ -957,7 +981,11 @@ def build_pdf_report(
             story.append(
                 write.say("Réglages codés : −1 en bas de la plage, 0 au milieu, +1 en haut.", "hint")
             )
-        if result.transform not in (None, 1):
+        if result.transform == "log":
+            story.append(
+                write.say("Coefficients calculés sur le logarithme népérien de la réponse.", "hint")
+            )
+        elif result.transform not in (None, 1):
             story.append(write.say(f"Réponse transformée avant le calcul : {result.transform}.", "hint"))
     story.append(write.say("Essais réalisés", "detail"))
     story += write.table(design)

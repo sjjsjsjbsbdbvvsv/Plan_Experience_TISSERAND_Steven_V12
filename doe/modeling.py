@@ -163,6 +163,21 @@ class DOEModelResult:
         whole = np.einsum("ij,jk,ik->i", exog, self.covariance_whole, exog) * errors.whole_ms
         return sub + whole, _satterthwaite(sub, errors.sub_df, whole, errors.whole_df)
 
+    def likely_range(self, mean: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Où le vrai calcul devrait tomber, d'après l'erreur du modèle sur les calculs qu'on lui cache.
+
+        Réservé aux simulations, qui n'ont pas de hasard donc pas d'intervalle. NaN si l'erreur est inconnue.
+        """
+        mean = np.asarray(mean, dtype=float)
+        error = self.fit_statistics["Erreur_modele"]
+        if not self.config.deterministic or not np.isfinite(error):
+            return np.full(len(mean), np.nan), np.full(len(mean), np.nan)
+        # Un modèle exact garde une petite marge : les résultats saisis sont arrondis.
+        spread = float(np.ptp(np.asarray(self.model.model.endog, dtype=float)))
+        margin = 2 * max(error, 0.0025 * spread)
+        center = apply_transform(mean, self.transform)
+        return tuple(inverse_transform(center + sign * margin, self.transform) for sign in (-1, 1))
+
     def _prediction_summary(
         self, internal: pd.DataFrame, alpha: float, future_n: int = 1
     ) -> pd.DataFrame:
@@ -283,6 +298,23 @@ class DOEModelResult:
         internal = self._to_internal_prediction_frame(self.physical_to_model(frame))
         prediction = self._prediction_summary(internal, alpha, future_n)
         return pd.concat([frame.reset_index(drop=True), prediction], axis=1)
+
+
+def fit_on_best_scale(data: pd.DataFrame, *, config: AnalysisConfig, **options: Any) -> DOEModelResult:
+    """Ajuste le modèle, sur une échelle multiplicative si une simulation est nettement mieux prévue ainsi.
+
+    Une contrainte, une flèche ou une masse sont des produits de puissances des dimensions : leur
+    logarithme suit un modèle simple, et la prévision ne peut plus être négative. Le choix se fait sur
+    l'erreur des calculs cachés au modèle, dans l'unité de la réponse.
+    """
+    result = fit_doe_model(data, config=config, **options)
+    values = result.clean_original[result.response].to_numpy(dtype=float)
+    error = result.fit_statistics["Erreur_prevision"]
+    if not config.deterministic or np.min(values) <= 0 or not error > 1e-6 * np.ptp(values):
+        return result
+    other = fit_doe_model(data, config=replace(config, transform="log"), **options)
+    # En dessous de 20 % de gain, on garde l'échelle ordinaire, plus simple à lire.
+    return other if other.fit_statistics["Erreur_prevision"] < 0.8 * error else result
 
 
 def _satterthwaite(first: np.ndarray, first_df: int, second: np.ndarray, second_df: int) -> np.ndarray:
@@ -844,6 +876,12 @@ def fit_doe_model(
     if residual_df > 0 and np.all(1.0 - leverage > 1e-10):
         press = float(np.sum((residuals / (1.0 - leverage)) ** 2))
         predicted_r2 = 1.0 - press / total if total > 1e-12 else np.nan
+    model_error = float(np.sqrt(press / len(y)))
+    prediction_error = model_error
+    if np.isfinite(press) and config.transform not in _LINEAR_TRANSFORMS:
+        # Même erreur, dans l'unité de la réponse.
+        hidden = inverse_transform(y - residuals / (1.0 - leverage), config.transform)
+        prediction_error = float(np.sqrt(np.mean((inverse_transform(y, config.transform) - hidden) ** 2)))
     r_squared = 1.0 - float(residuals @ residuals) / total if total > 1e-12 else np.nan
     mean_square_error = split_plot.run_variance if split_plot is not None else (
         float(model.mse_resid) if residual_df > 0 else np.nan
@@ -857,7 +895,8 @@ def fit_doe_model(
         "R2_predit": predicted_r2,
         "PRESS": press,
         "RMSE": float(np.sqrt(mean_square_error)),
-        "Erreur_prevision": float(np.sqrt(press / len(y))),
+        "Erreur_prevision": prediction_error,
+        "Erreur_modele": model_error,
         "AIC": float(model.aic),
         "BIC": float(model.bic),
         "DDL_residuels": residual_df,

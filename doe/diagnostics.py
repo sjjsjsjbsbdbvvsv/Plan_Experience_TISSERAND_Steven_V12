@@ -132,7 +132,9 @@ def compute_diagnostics(result: DOEModelResult, alpha: float = 0.05) -> Diagnost
         )
 
     finite_residuals = residuals[np.isfinite(residuals)]
-    if 3 <= len(finite_residuals) <= 5000 and np.std(finite_residuals) > 1e-14:
+    # Une simulation n'a pas de hasard : ces tests n'y ont pas de sens.
+    tested = not result.config.deterministic
+    if tested and 3 <= len(finite_residuals) <= 5000 and np.std(finite_residuals) > 1e-14:
         shapiro = stats.shapiro(finite_residuals)
         rows.append(
             _safe_test(
@@ -147,7 +149,7 @@ def compute_diagnostics(result: DOEModelResult, alpha: float = 0.05) -> Diagnost
                 "Les résidus s'écartent de la normalité. Vérifiez les valeurs aberrantes, la transformation de la réponse et les termes manquants."
             )
 
-    if np.std(finite_residuals) > 1e-14:
+    if tested and np.std(finite_residuals) > 1e-14:
         jb_stat, jb_p, _, _ = jarque_bera(finite_residuals)
         rows.append(
             _safe_test(
@@ -159,7 +161,7 @@ def compute_diagnostics(result: DOEModelResult, alpha: float = 0.05) -> Diagnost
         )
 
     checks = _small_sample_checks(residuals, exog, np.asarray(model.fittedvalues, dtype=float))
-    if checks is not None:
+    if tested and checks is not None:
         spread, spread_p, dw, dw_p = checks
         if np.isfinite(spread):
             rows.append(

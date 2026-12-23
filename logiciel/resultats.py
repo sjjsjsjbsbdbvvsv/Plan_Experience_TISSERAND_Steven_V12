@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from itertools import product
 from typing import Any
 
 import numpy as np
@@ -17,14 +18,14 @@ from doe import (
     assess_confirmation,
     compute_diagnostics,
     conclude,
-    fit_doe_model,
     optimize_responses,
 )
-from doe.conclusions import CAREFUL, RELIABLE, misses_an_effect
+from doe.conclusions import CAREFUL, RELIABLE, _visible_terms, misses_an_effect
 from doe.designs import code_physical
-from doe.formatting import useful_digits
+from doe.formatting import measure_text, useful_digits
 from doe.interactions import CLEAR
-from doe.modeling import _term_p_values
+from doe.modeling import _term_p_values, fit_on_best_scale, inverse_transform
+from doe.optimization import prediction_bounds, score_settings
 from doe.plots import (
     main_effects_plot,
     observed_vs_predicted,
@@ -78,22 +79,23 @@ class Analysis:
                 raise UserError(
                     f"« {name} » : toutes les mesures sont identiques, il n'y a rien à analyser.{advice}"
                 )
-            result = fit_doe_model(
+            config = AnalysisConfig(
+                include_interactions=bool(model.get("include_interactions", True)),
+                include_quadratic=bool(model.get("include_quadratic", False)),
+                alpha=ALPHA,
+                deterministic=bool(study["needs"]["simulation"]),
+                hard_factors=[f["name"] for f in study["factors"] if f["hard"]]
+                if metadata.get("split_plot")
+                else [],
+                whole_plot_column="WholePlot" if metadata.get("split_plot") else None,
+                block_column="Block" if table["Block"].nunique() > 1 else None,
+            )
+            result = fit_on_best_scale(
                 coded,
                 response=name,
                 factors=self.factors,
                 categorical_factors=[item.name for item in factor_specs if item.kind == "categorical"],
-                config=AnalysisConfig(
-                    include_interactions=bool(model.get("include_interactions", True)),
-                    include_quadratic=bool(model.get("include_quadratic", False)),
-                    alpha=ALPHA,
-                    deterministic=bool(study["needs"]["simulation"]),
-                    hard_factors=[f["name"] for f in study["factors"] if f["hard"]]
-                    if metadata.get("split_plot")
-                    else [],
-                    whole_plot_column="WholePlot" if metadata.get("split_plot") else None,
-                    block_column="Block" if table["Block"].nunique() > 1 else None,
-                ),
+                config=config,
                 model_units="coded",
                 factor_metadata={
                     item.name: {
@@ -188,6 +190,9 @@ class Analysis:
         result = self.models[response]
         labels = self._labels()
         visible = self.conclusions[response].demonstrated
+        if result.has_curved_scale and visible is not None:
+            # Le tableau est calculé sur l'échelle du modèle : ses verdicts aussi.
+            visible = _visible_terms(result)
         p_values = _term_p_values(result)
         keys = {self._term_source(term): term for term in result.terms}
         table = result.anova
@@ -229,7 +234,8 @@ class Analysis:
             "r2": fit.get("R2"),
             "r2_adjusted": fit.get("R2_ajuste"),
             "r2_predicted": fit.get("R2_predit"),
-            "s": fit.get("RMSE"),
+            "s": fit.get("Erreur_prevision" if result.config.deterministic else "RMSE"),
+            "multiplicative": result.has_curved_scale,
             "n": fit.get("N"),
             "lack_of_fit": lack[["Source", "Somme_carres", "DDL", "F", "p"]].to_dict("records"),
             "shared": sum(len(term) > 1 for term in result.terms),
@@ -310,8 +316,8 @@ class Analysis:
 
     def _check(self, response: str) -> dict[str, Any]:
         result, diagnostic = self.models[response], self.diagnostics[response]
-        fitted = np.asarray(result.model.fittedvalues, dtype=float)
-        observed = np.asarray(result.model.model.endog, dtype=float)
+        fitted = inverse_transform(result.model.fittedvalues, result.transform)
+        observed = inverse_transform(result.model.model.endog, result.transform)
         available = diagnostic.available
         return {
             "observed": _figure(observed_vs_predicted(result)),
@@ -325,6 +331,15 @@ class Analysis:
                 for run, seen, guess in zip(result.clean_original["RunOrder"], observed, fitted)
             ],
         }
+
+    def _assess(self, measured: list[float], expected: dict[str, Any]) -> Any:
+        return assess_confirmation(
+            measured,
+            predicted_mean=expected["mean"],
+            prediction_low=expected["low"],
+            prediction_high=expected["high"],
+            deterministic=bool(self.study["needs"]["simulation"]),
+        )
 
     # Prédiction et réglage ---------------------------------------------------------------
 
@@ -355,6 +370,8 @@ class Analysis:
             name = response["name"]
             row = self.models[name].predict_physical(frame, ALPHA, future_n).iloc[0]
             low, high = float(row["obs_ci_lower"]), float(row["obs_ci_upper"])
+            if self.models[name].config.deterministic:
+                low, high = (float(bound[0]) for bound in self.models[name].likely_range([row["mean"]]))
             answers.append(
                 plain(
                     {
@@ -373,26 +390,32 @@ class Analysis:
             )
         return answers
 
-    def goals(self, strict: bool = True) -> list[ResponseGoal]:
-        """Traduit les souhaits en objectifs de calcul. Sans ``strict``, les limites s'élargissent."""
+    def goals(self, cautious: bool = True) -> list[ResponseGoal]:
+        """Traduit les souhaits en objectifs de calcul.
+
+        ``cautious`` garde la marge d'erreur du modèle entre la prévision et chaque limite à respecter.
+        """
         goals = []
         for response in self.study["responses"]:
             name = response["name"]
+            if response["goal"] == "limit":
+                bottom, top = _limits(response)
+                goals.append(ResponseGoal(name, "range", bottom, np.nan, top, cautious=cautious))
+                continue
             values = self.table[name].to_numpy(dtype=float)
-            low, high = float(values.min()), float(values.max())
+            low, high = float(np.nanmin(values)), float(np.nanmax(values))
             spread = high - low
             if response["goal"] == "target":
-                margin = response["tolerance"] if strict else max(response["tolerance"], 2 * spread)
-                target = response["target"]
+                margin, target = response["tolerance"], response["target"]
                 goals.append(ResponseGoal(name, "target", target - margin, target, target + margin))
                 continue
             limit = response["limit"]
             if response["goal"] == "minimize":
-                upper = limit if limit is not None and strict else max(high, limit or high) + spread
+                upper = limit if limit is not None else high + spread
                 # Une cible au-delà du mesuré : le calcul cherche toujours mieux que « déjà bon ».
                 goals.append(ResponseGoal(name, "minimize", low, min(low, upper) - spread, upper))
             else:
-                lower = limit if limit is not None and strict else min(low, limit or low) - spread
+                lower = limit if limit is not None else low - spread
                 goals.append(ResponseGoal(name, "maximize", lower, max(high, lower) + spread, high))
         return goals
 
@@ -400,19 +423,21 @@ class Analysis:
         """Réglage conseillé, avec ce qu'il faut savoir avant de s'en servir."""
         if self._best is not None:
             return self._best
-        reachable = True
-        found = optimize_responses(self.models, self.goals(), samples=12000, top_n=1).iloc[0]
-        if float(found["Desirabilite_globale"]) <= 0:
-            reachable = False
-            found = optimize_responses(self.models, self.goals(strict=False), samples=12000, top_n=1).iloc[0]
+        goals = self.goals()
+        found = optimize_responses(self.models, goals, samples=12000, top_n=1).iloc[0]
+        if float(found["Depassement"]) > 0 and any(goal.cautious for goal in goals):
+            # Impossible avec toute la marge : on accepte de frôler les limites.
+            goals = self.goals(cautious=False)
+            found = optimize_responses(self.models, goals, samples=12000, top_n=1).iloc[0]
+        reachable = float(found["Depassement"]) <= 0
+        found = self._round(found, goals)
         settings, edges = {}, []
         for factor in self.study["factors"]:
             value = found[factor["name"]]
             if factor["kind"] == "categorical":
                 settings[factor["name"]] = str(value)
                 continue
-            low, high = factor["low"], factor["high"]
-            value = min(max(_round_setting(float(value), high - low), low), high)
+            low, high, value = factor["low"], factor["high"], float(value)
             settings[factor["name"]] = value
             if min(value - low, high - value) < 0.01 * (high - low):
                 edges.append(factor["name"])
@@ -422,6 +447,7 @@ class Analysis:
             "settings": settings,
             "edges": edges,
             "reachable": reachable,
+            "blocking": [] if reachable else self._blocking(),
             "predictions": predictions,
             "note": float(found["Desirabilite_globale"]) if reachable else 0.0,
             "notes": {
@@ -431,18 +457,80 @@ class Analysis:
         }
         return self._best
 
+    def _round(self, found: pd.Series, goals: list[ResponseGoal]) -> pd.Series:
+        """Arrondit le réglage à ce qu'on sait régler, sans franchir une limite qu'il respectait."""
+        choices: dict[str, list[Any]] = {}
+        for factor in self.study["factors"]:
+            name, low, high = factor["name"], factor["low"], factor["high"]
+            if factor["kind"] == "categorical":
+                choices[name] = [found[name]]
+                continue
+            value = float(found[name])
+            nearest, step = _round_setting(value, high - low), _setting_step(high - low)
+            other = float(np.round(nearest + (step if value > nearest else -step), 10))
+            choices[name] = list(dict.fromkeys(min(max(item, low), high) for item in (nearest, other)))
+        first = pd.DataFrame([{name: values[0] for name, values in choices.items()}])
+        rounded = score_settings(self.models, goals, first).iloc[0]
+        if rounded["Depassement"] <= found["Depassement"] or len(choices) > 10:
+            return rounded
+        every = pd.DataFrame(list(product(*choices.values())), columns=list(choices))
+        return score_settings(self.models, goals, every).iloc[0]
+
+    def _blocking(self) -> list[str]:
+        """Dit quelle exigence empêche de tout tenir, et où il faudrait élargir."""
+        sentences, alone = [], []
+        for response in filter(has_limit, self.study["responses"]):
+            name, unit = response["name"], response["unit"]
+            low, high = _limits(response)
+            goal = ResponseGoal(name, "range", low, np.nan, high)
+            model = {name: self.models[name]}
+            found = optimize_responses(model, [goal], samples=3000, top_n=1).iloc[0]
+            if float(found["Depassement"]) <= 0:
+                alone.append(name)
+                continue
+            value = float(found[f"Prediction_{name}"])
+            wanted = f"au plus {_shown(high, unit)}" if value > high else f"au moins {_shown(low, unit)}"
+            text = (
+                f"« {name} » : le mieux possible dans les plages essayées est "
+                f"{measure_text(value, self.digits(name))} {unit}".rstrip() + f", et vous demandez {wanted}."
+            )
+            edges = [
+                f"« {factor['name']} »"
+                for factor in self.study["factors"]
+                if factor["kind"] != "categorical"
+                and any(factor["name"] in term for term in self.models[name].terms)
+                and min(found[factor["name"]] - factor["low"], factor["high"] - found[factor["name"]])
+                < 0.01 * (factor["high"] - factor["low"])
+            ]
+            if edges:
+                text += f" Pour aller plus loin, il faudrait élargir la plage de {_listed(edges)}."
+            sentences.append(text)
+        if len(alone) > 1 and not sentences:
+            sentences.append(
+                f"Chaque limite est tenable seule, mais pas toutes ensemble : {_listed([f'« {x} »' for x in alone])} "
+                "demandent des réglages opposés."
+            )
+        return sentences
+
     def digits(self, response: str) -> int:
         """Décimales utiles pour cette mesure."""
-        return useful_digits(self.table[response])
+        digits = useful_digits(self.table[response])
+        # Une limite de 6 mm demande de distinguer 5,9 de 6,1, même si les essais vont jusqu'à 50 mm.
+        wanted = next(item for item in self.study["responses"] if item["name"] == response)
+        marks = [abs(mark) for mark in _limits(wanted) if np.isfinite(mark) and mark]
+        written = max((len(str(value).partition(".")[2]) for value in self.table[response].dropna()), default=0)
+        needed = max((1 - int(np.floor(np.log10(mark))) for mark in marks), default=0)
+        return max(digits, min(needed, written))
 
     def doubt(self, response: str) -> str:
         """Pourquoi l'écart réel peut dépasser l'intervalle affiché, qui suppose que le modèle est juste."""
         result = self.models[response]
+        new = "calcul" if result.config.deterministic else "essai"
         if not self._trusted(response):
             predicted = result.fit_statistics.get("R2_predit", np.nan)
             if np.isfinite(predicted):
-                return "Le modèle prévoit mal un essai nouveau. L'écart réel peut être bien plus grand."
-            return "Ces essais ne permettent pas de vérifier si le modèle sait prévoir."
+                return f"Le modèle prévoit mal un {new} nouveau. L'écart réel peut être bien plus grand."
+            return f"Ces {new}s ne permettent pas de vérifier si le modèle sait prévoir."
         if misses_an_effect(result):
             return "Le modèle ne suit pas assez bien les mesures. L'écart réel peut être plus grand que prévu ici."
         return ""
@@ -493,11 +581,11 @@ class Analysis:
         for response in self.study["responses"]:
             if not has_limit(response):
                 continue
-            row = self.models[response["name"]].predict_physical(frame, ALPHA)
+            model = self.models[response["name"]]
+            row = model.predict_physical(frame, ALPHA)
             low, high = _limits(response)
             mean = row["mean"].to_numpy()
-            lower = row["obs_ci_lower"].fillna(row["mean"]).to_numpy()
-            upper = row["obs_ci_upper"].fillna(row["mean"]).to_numpy()
+            lower, upper = prediction_bounds(model, row)
             inside = (mean >= low) & (mean <= high)
             safe = (lower >= low) & (upper <= high)
             state = np.minimum(state, np.where(~inside, 0, np.where(safe, 2, 1)))
@@ -518,7 +606,7 @@ class Analysis:
             measured = [value for value in values.get(name, []) if value is not None]
             if measured:
                 expected = self.predict(self.best()["settings"], len(measured))
-                answers[name] = _assess(measured, next(x for x in expected if x["response"] == name))
+                answers[name] = self._assess(measured, next(x for x in expected if x["response"] == name))
         return answers
 
     def confirm(self, settings: dict[str, Any], values: dict[str, list[Any]]) -> list[dict[str, Any]]:
@@ -532,7 +620,7 @@ class Analysis:
             expected = next(item for item in self.predict(settings, size) if item["response"] == name)
             answer = {"response": name, "unit": response["unit"], "count": len(measured), **expected}
             if measured:
-                check = _assess(measured, expected)
+                check = self._assess(measured, expected)
                 low, high = _limits(response)
                 answer |= {
                     "observed": check.observed_mean,
@@ -544,22 +632,39 @@ class Analysis:
         return answers
 
 
-def _assess(measured: list[float], expected: dict[str, Any]) -> Any:
-    return assess_confirmation(
-        measured,
-        predicted_mean=expected["mean"],
-        prediction_low=expected["low"],
-        prediction_high=expected["high"],
-    )
-
-
 def has_limit(response: dict[str, Any]) -> bool:
-    return response["goal"] == "target" or response["limit"] is not None
+    return response["goal"] in {"target", "limit"} or response["limit"] is not None
+
+
+def within(response: dict[str, Any], value: float) -> bool:
+    low, high = _limits(response)
+    return bool(low <= value <= high)
+
+
+def limits_text(response: dict[str, Any], value: Any = french) -> str:
+    """L'exigence donnée, en mots. ``value`` écrit un nombre."""
+    if response["goal"] == "target":
+        return f"{value(response['target'])}, à ± {value(response['tolerance'])}"
+    low, high = _limits(response)
+    if np.isfinite(low) and np.isfinite(high):
+        return f"Entre {value(low)} et {value(high)}"
+    return f"Au plus {value(high)}" if np.isfinite(high) else f"Au moins {value(low)}"
+
+
+def _shown(value: float, unit: str) -> str:
+    return f"{french(value)} {unit}".rstrip()
+
+
+def _listed(names: list[str]) -> str:
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} et {names[-1]}"
 
 
 def _limits(response: dict[str, Any]) -> tuple[float, float]:
     if response["goal"] == "target":
         return response["target"] - response["tolerance"], response["target"] + response["tolerance"]
+    if response["goal"] == "limit":
+        low, high = response.get("floor"), response["limit"]
+        return -np.inf if low is None else low, np.inf if high is None else high
     if response["limit"] is None:
         return -np.inf, np.inf
     return (-np.inf, response["limit"]) if response["goal"] == "minimize" else (response["limit"], np.inf)
@@ -581,9 +686,13 @@ def _tidy(gap: float, scale: float) -> float:
     return 0.0 if abs(gap) < 1e-9 * max(abs(scale), 1e-300) else float(gap)
 
 
+def _setting_step(spread: float) -> float:
+    return float(10.0 ** np.floor(np.log10(spread / 50)))
+
+
 def _round_setting(value: float, spread: float) -> float:
     """Arrondit au centième de la plage : on ne règle pas une machine à 43,2871 bar."""
-    step = 10.0 ** np.floor(np.log10(spread / 50))
+    step = _setting_step(spread)
     return float(np.round(np.round(value / step) * step, 10))
 
 

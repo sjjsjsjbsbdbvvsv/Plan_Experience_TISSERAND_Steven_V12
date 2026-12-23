@@ -2,10 +2,33 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import numpy as np
 import pandas as pd
+
+_FOR_SIMULATION = (
+    (r"\b(l|d|qu)'essai\b", {"l": "le calcul", "d": "de calcul", "qu": "que calcul"}),
+    (r"\bd'essais\b", "de calculs"),
+    (r"\bcet essai\b", "ce calcul"),
+    (r"\bun nouvel essai\b", "un nouveau calcul"),
+    (r"\bnouvel essai\b", "nouveau calcul"),
+    (r"\bessai", "calcul"),
+)
+
+
+def simulation_words(text: str) -> str:
+    """Remplace « essai » par « calcul » : une simulation n'a ni pièce ni machine."""
+
+    def keep_case(match: re.Match[str], new: Any) -> str:
+        found = match.group(0)
+        word = new[match.group(1).lower()] if isinstance(new, dict) else new
+        return word[0].upper() + word[1:] if found[0].isupper() else word
+
+    for pattern, new in _FOR_SIMULATION:
+        text = re.sub(pattern, lambda match, new=new: keep_case(match, new), text, flags=re.IGNORECASE)
+    return text
 
 
 def useful_digits(values: Any) -> int:

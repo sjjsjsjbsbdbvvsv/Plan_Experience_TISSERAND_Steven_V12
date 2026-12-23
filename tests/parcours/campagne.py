@@ -105,6 +105,9 @@ def one_study(job: tuple) -> tuple[tuple, int, str]:
                 {"name": "Retrait", "unit": "mm", "goal": "minimize", "limit": None, "target": None, "tolerance": None, "useful": 1},
                 {"name": "Masse nette", "unit": "g", "goal": "target", "limit": None, "target": "83", "tolerance": "2", "useful": None},
             ]
+            if number % 4 == 1:
+                # Une exigence à respecter, tenable ou non selon les études.
+                responses[1] |= {"goal": "limit", "floor": None if number % 8 == 1 else "80", "limit": "83"}
             needs = {"goal": goal, "maximum_runs": budget, "simulation": simulation, "extremes_risky": number % 3 == 0, "minutes": "5"}
             session.do_describe({"name": f"Étude {number}", "factors": factors_of(shape), "responses": responses, "needs": needs})
             where = "conseil"

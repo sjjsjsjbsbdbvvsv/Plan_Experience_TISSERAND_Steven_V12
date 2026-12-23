@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import math
 from typing import Any
 
 import pandas as pd
@@ -109,6 +110,15 @@ def pdf_file(study: dict[str, Any], analysis: Any) -> bytes:
 
 def _shown_goal(response: dict[str, Any]) -> ResponseGoal:
     """La limite ou la cible donnée par l'utilisateur, telle quelle."""
+    if response["goal"] == "limit":
+        low, high = response.get("floor"), response["limit"]
+        return ResponseGoal(
+            response["name"],
+            "range",
+            -math.inf if low is None else low,
+            math.nan,
+            math.inf if high is None else high,
+        )
     value = response["target"] if response["goal"] == "target" else response["limit"]
     margin = response["tolerance"] if response["goal"] == "target" else 0.0
     return ResponseGoal(response["name"], response["goal"], value - margin, value, value + margin)

@@ -95,7 +95,7 @@ class Session:
             "version": VERSION,
             "studies": self.library.listing(),
             "cases": [
-                {**{key: case[key] for key in ("id", "domain", "title", "checked")}, "factors": len(case["factors"])}
+                {**{key: case[key] for key in ("id", "domain", "title", "checked", "source")}, "factors": len(case["factors"])}
                 for case in study_tools.use_cases()
             ],
             "folder": str(self.library.folder),
