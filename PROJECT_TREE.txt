@@ -14,6 +14,8 @@ doe
   modeling.py
   optimization.py
   plots.py
+  report_charts.py
+  report_theme.py
   reporting.py
   validation.py
 examples
@@ -22,7 +24,7 @@ examples
   exemple_factoriel_2p4_injection.csv
   graphiques_dynamiques_v12.html
   projet_exemple_v12.json
-  rapport_exemple_v12.pdf
+  rapport_exemple_v13.pdf
 pyproject.toml
 requirements.txt
 run_linux.sh

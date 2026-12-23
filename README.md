@@ -120,7 +120,10 @@ doe/diagnostics.py      Hypothèses et observations influentes
 doe/plots.py            Graphiques interactifs homogènes
 doe/optimization.py     Optimisation multi-réponses
 doe/confirmation.py     Validation prévu / observé
-doe/reporting.py        Exports Excel et PDF
+doe/reporting.py        Export Excel et rapport PDF, de l'ANOVA à la prédiction
+doe/report_charts.py    Graphiques du rapport, dessinés sans navigateur
+doe/report_theme.py     Couleurs, logo et polices du rapport
+doe/ressources/         Logo et polices du rapport
 tests/                  Tests de non-régression
 examples/               Jeux de données et rapport d'exemple
 ```
@@ -141,5 +144,5 @@ Le dossier `examples/` contient un cas complet d'injection plastique avec quatre
 - `projet_exemple_v12.json` : projet directement chargeable dans l'application ;
 - `exemple_factoriel_2p4_injection.csv` : feuille d'essais avec réponse simulée ;
 - `dossier_exemple_v12.xlsx` : résultats statistiques ;
-- `rapport_exemple_v12.pdf` : rapport généré ;
+- `rapport_exemple_v13.pdf` : rapport généré à partir de `exemple_ccd_injection.csv` ;
 - `graphiques_dynamiques_v12.html` : aperçu interactif des sept graphiques principaux.
