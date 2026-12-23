@@ -1,5 +1,9 @@
 # Historique des évolutions
 
+## Version suivante
+
+- En simulation, une prévision située dans un coin que le plan n'a pas calculé est marquée « À confirmer ». Un plan de Box-Behnken ne va jamais dans les coins, et l'erreur annoncée pouvait y être trop petite.
+
 ## V13.2.2 : simulations avec un seul calcul au centre
 
 - Avec un plan de Box-Behnken ou un factoriel et un seul calcul au centre, une simulation donnait « Pas de conclusion possible ». L'erreur de prévision est maintenant mesurée sur les autres calculs, et le logiciel le dit. Sur une poutre calculée avec Creo Simulate, deux réglages non utilisés sont prévus à environ 1 % près.

@@ -262,3 +262,18 @@ def test_single_center_does_not_prevent_a_conclusion():
         data, response="Fleche", factors=names, config=AnalysisConfig(include_quadratic=True), model_units="coded"
     )
     assert np.isnan(real.fit_statistics["R2_predit"])
+
+
+def test_corner_never_visited_by_the_plan_is_noticed():
+    names = ["x", "y", "z"]
+    config = AnalysisConfig(include_quadratic=True, deterministic=True)
+    corner = pd.DataFrame([[-1.0, -1.0, -0.6], [0.0, 0.0, 0.0], [1.0, 0.0, -1.0]], columns=names)
+    full = [*product((-1.0, 0.0, 1.0), repeat=3)]
+    for runs, expected in ((BOX_BEHNKEN, [True, False, False]), (full, [False, False, False])):
+        data = pd.DataFrame(runs, columns=names)
+        data["r"] = (10 + data["x"]) * (20 + data["y"]) * (5 + data["z"])
+        result = fit_on_best_scale(
+            data, response="r", factors=names, config=config, model_units="coded",
+            factor_metadata={name: {"low": 100, "high": 200} for name in names},
+        )  # fmt: skip
+        assert result.beyond_runs(150 + 50 * corner).tolist() == expected

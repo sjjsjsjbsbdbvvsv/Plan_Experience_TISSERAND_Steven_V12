@@ -163,6 +163,16 @@ class DOEModelResult:
         whole = np.einsum("ij,jk,ik->i", exog, self.covariance_whole, exog) * errors.whole_ms
         return sub + whole, _satterthwaite(sub, errors.sub_df, whole, errors.whole_df)
 
+    def beyond_runs(self, frame: pd.DataFrame) -> np.ndarray:
+        """Réglages plus loin du centre que tous les essais : des coins que le plan n'a pas visités."""
+        names = self.quantitative_factors
+        if self.model_units != "coded" or not names:
+            return np.zeros(len(frame), dtype=bool)
+        # Les essais ajustés sont déjà codés, contrairement aux réglages demandés.
+        done = self.clean_original[names].to_numpy(dtype=float)
+        asked = self.physical_to_model(frame[self.factors])[names].to_numpy(dtype=float)
+        return np.sum(asked**2, axis=1) > 1.02 * np.max(np.sum(done**2, axis=1))
+
     def likely_range(self, mean: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Où le vrai calcul devrait tomber, d'après l'erreur du modèle sur les calculs qu'on lui cache.
 

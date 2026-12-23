@@ -378,7 +378,7 @@ class Analysis:
                         "response": name,
                         "unit": response["unit"],
                         "digits": distinct_digits(low, high, self.digits(name)),
-                        "doubt": self.doubt(name),
+                        "doubt": self.doubt(name, frame),
                         "mean": float(row["mean"]),
                         "low": low,
                         "high": high,
@@ -522,7 +522,7 @@ class Analysis:
         needed = max((1 - int(np.floor(np.log10(mark))) for mark in marks), default=0)
         return max(digits, min(needed, written))
 
-    def doubt(self, response: str) -> str:
+    def doubt(self, response: str, settings: pd.DataFrame | None = None) -> str:
         """Pourquoi l'écart réel peut dépasser l'intervalle affiché, qui suppose que le modèle est juste."""
         result = self.models[response]
         new = "calcul" if result.config.deterministic else "essai"
@@ -533,6 +533,9 @@ class Analysis:
             return f"Ces {new}s ne permettent pas de vérifier si le modèle sait prévoir."
         if misses_an_effect(result):
             return "Le modèle ne suit pas assez bien les mesures. L'écart réel peut être plus grand que prévu ici."
+        # Avec de vrais essais, l'intervalle s'élargit déjà loin du centre.
+        if result.config.deterministic and settings is not None and result.beyond_runs(settings).any():
+            return "Ce réglage est dans un coin que le plan n'a pas calculé. L'écart réel peut être plus grand que prévu ici."
         return ""
 
     def _trusted(self, response: str) -> bool:
