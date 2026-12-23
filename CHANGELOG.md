@@ -7,6 +7,7 @@
 - Sept cas d'usage sur l'accueil, tirés d'études publiées, avec leur source et leurs limites.
 - Chaque étape du menu a son nom et son icône, même dans une petite fenêtre.
 - Les valeurs prévues sont arrondies à la précision des mesures.
+- Un double-clic sur « Enregistrer » ne saute plus un essai et ne valide plus une mesure inhabituelle sans la montrer.
 - Une étude de la version 13.0.0 s'ouvre sans rien perdre.
 - Rapport PDF complet : contexte, réglages, choix du plan et sa raison, déroulement des essais, analyse, conclusion et suite à donner. Huit questions facultatives recueillent ce que le logiciel ne peut pas deviner.
 - Taguchi L18 n'oublie plus un choix quand le premier réglage en a trois.

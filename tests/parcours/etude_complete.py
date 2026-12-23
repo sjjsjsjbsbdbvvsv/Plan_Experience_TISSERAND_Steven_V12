@@ -58,7 +58,7 @@ class Course:
 
     def describe(self) -> None:
         page = self.page
-        page.get_by_role("button", name="Nouvelle étude", exact=True).click()
+        page.get_by_role("button", name="Nouvelle étude", exact=True).dblclick()
         self.expect("Que voulez-vous améliorer")
         self.fill("name", "Protège-tibia au complet")
         for key, items in (("factors", PUBLISHED["factors"]), ("responses", PUBLISHED["responses"])):
@@ -116,11 +116,13 @@ class Course:
             page.locator('[data-v="1"]').fill(french(values[1]))
             if number == 1:
                 self.picture("saisie-essai")
-            page.locator("#run button.go").click()
+            # Un double-clic ne doit pas faire sauter un essai.
+            page.locator("#run button.go").click(click_count=2 if number == 3 else 1)
             page.locator("#problem:not([hidden])").or_(
                 page.get_by_text(f"Essai {min(number + 1, total)} sur {total}")
             ).first.wait_for()
             if page.locator("#problem:not([hidden])").count():  # Valeur inhabituelle : on confirme.
+                page.wait_for_timeout(800)
                 page.locator("#run button.go").click()
         self.expect("Tous les essais sont mesurés")
         assert not any(left.values()), "Le plan ne contient pas tous les essais publiés"
@@ -182,6 +184,7 @@ class Course:
                 assert found and found[0].stat().st_size > 5000, f"{name} absent de {documents}"
         page.locator('#nav [data-go="accueil"]').click()
         self.expect("Protège-tibia au complet", "15 essais sur 15")
+        assert not page.locator("#main [data-open]", has_text="Étude sans nom").count(), "Étude créée deux fois"
         self.picture("accueil")
         page.locator("#main [data-open]", has_text="Protège-tibia au complet").first.click()
         page.locator('#nav [data-go="rapport"]').click()

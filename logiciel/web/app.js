@@ -480,10 +480,14 @@ const IDS = {
   reset: () => setAll(best.settings),
   confirm: async () => { const values = {}; for (const [i, r] of state.study.responses.entries()) values[r.name] = $$(`[data-c^="${i}."]`).map((e, k) => { const t = e.value; if (t.trim() && num(t) == null) { const e = new Error(`${r.name}, mesure ${k + 1} : « ${t} » n'est pas un nombre.`); e.shown = true; throw e; } return num(t); }); if (!Object.values(values).flat().some(v => v != null)) return toast("Saisissez au moins une mesure."); await showChecks(values); },
 };
+/* Un double-clic ne lance pas deux fois la même action. */
+const acting = new WeakSet();
 document.addEventListener("click", guard(async e => {
   const b = e.target.closest("button"); if (!b || b.disabled || b.closest("dialog")) return;
-  if (IDS[b.id]) return IDS[b.id]();
-  for (const k in CLICK) if (b.dataset[k] != null) return CLICK[k](b);
+  const action = IDS[b.id] || CLICK[Object.keys(CLICK).find(k => b.dataset[k] != null)];
+  if (!action || acting.has(b)) return;
+  acting.add(b);
+  try { await action(b); } finally { acting.delete(b); }
 }));
 document.addEventListener("input", e => {
   const d = e.target.dataset;
@@ -516,14 +520,21 @@ document.addEventListener("submit", guard(async e => {
   if (empty >= 0) { problem(`Essai ${cur + 1} : il manque la mesure « ${state.study.responses[empty].name} ».`); $(`[data-v="${empty}"]`).focus(); return; }
   await saveRun(values, false);
 }));
+/* Une mesure inhabituelle se confirme par un second clic, pas par un double-clic. */
+let savingRun = false, warnedAt = 0;
 async function saveRun(values, skipped) {
-  const key = cur + "|" + values.join("|");
+  if (savingRun) return;
+  savingRun = true;
+  try { await storeRun(cur, values, skipped); } finally { savingRun = false; }
+}
+async function storeRun(run, values, skipped) {
+  const key = run + "|" + values.join("|");
   try {
-    const a = await change("measure", { run: cur, values, note: $("#note").value, confirmed: warned === key, skipped });
-    if (a.warning) { warned = key; problem(a.warning); return; }
+    const a = await change("measure", { run, values, note: $("#note").value, confirmed: warned === key && Date.now() - warnedAt > 700, skipped });
+    if (a.warning) { if (warned !== key) warnedAt = Date.now(); warned = key; problem(a.warning); return; }
   } catch (x) { problem(x.message); return; }
   warned = null;
-  const next = state.study.runs.findIndex((r, i) => i > cur && !full(r)), any = state.study.runs.findIndex(r => !full(r));
+  const next = state.study.runs.findIndex((r, i) => i > run && !full(r)), any = state.study.runs.findIndex(r => !full(r));
   if (next >= 0 || any >= 0) cur = next >= 0 ? next : any;
   await render(true);
   if (state.complete) toast("Tous les essais sont traités. Les résultats sont prêts.");
