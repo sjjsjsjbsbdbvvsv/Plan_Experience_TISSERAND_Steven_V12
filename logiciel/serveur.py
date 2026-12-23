@@ -384,7 +384,7 @@ def _handler(session: Session, token: str) -> type[BaseHTTPRequestHandler]:
             self.send_header(
                 "Content-Security-Policy",
                 "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; "
-                "connect-src 'self'; frame-ancestors 'none'",
+                "connect-src 'self'; frame-ancestors 'self'",
             )
             self.end_headers()
             self.wfile.write(content)

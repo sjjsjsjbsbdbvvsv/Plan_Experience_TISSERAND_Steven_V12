@@ -21,10 +21,12 @@ const unit = u => u ? " " + esc(u) : "";
 const share = v => v == null ? "" : v > 0 && v < .0005 ? "< 0,1 %" : (100 * v).toFixed(1).replace(".", ",") + " %";
 /* Une simulation n'a ni pièce ni essai répété : ses écrans parlent de calculs. L'apostrophe peut être déjà échappée par esc(). */
 const SIM = [[/\bl(?:'|’|&#39;)essai\b/gi, "le calcul"], [/\bd(?:'|’|&#39;)essai\b/gi, "de calcul"], [/\bd(?:'|’|&#39;)essais\b/gi, "de calculs"], [/\bcet essai\b/gi, "ce calcul"], [/\bun essai\b/gi, "un calcul"], [/\bnouvel essai\b/gi, "nouveau calcul"], [/\bessai/gi, "calcul"]];
-const simulated = () => !!state?.study?.needs.simulation && view !== "accueil";
+const simulated = () => !!state?.study?.needs.simulation && !FREE.has(view);
 const words = t => simulated() ? SIM.reduce((s, [a, b]) => s.replace(a, m => m[0] === m[0].toUpperCase() ? b[0].toUpperCase() + b.slice(1) : b), t) : t;
 const nice = html => html.replace(/>[^<]+/g, t => words(t).replace(/« /g, "«\u00a0").replace(/ ([»:;?!%])/g, "\u00a0$1"));
 
+/* Écrans qui ne parlent pas de l'étude ouverte. */
+const FREE = new Set(["accueil", "formation"]);
 let state = { study: null }, view = "accueil", step = 0, tab = "resultat", resp = 0, cur = 0, home = null, advice = null, chosen = 0;
 let learning = false, report = null, best = null, settings = null, axes = null, chart = "zone", checks = null, warned = null, busy = 0;
 const VIEWS = [["decrire", "Décrire"], ["plan", "Plan"], ["essais", "Essais"], ["resultats", "Résultats"], ["confirmer", "Confirmer"], ["rapport", "Rapport"]];
@@ -61,17 +63,18 @@ async function change(name, data, yes = "Continuer") {
 function adopt(next) { state = next; report = best = settings = checks = null; }
 const guard = action => async (...args) => { try { await action(...args); } catch (e) { if (!e.shown) console.error(e); toast(e.shown ? e.message : "Cette action n'a pas abouti. Réessayez."); } };
 
-const ICONS = { accueil: "M3 11L12 4l9 7M6 9.5V20h12V9.5", decrire: "M4 20l1-4L16.5 4.5l3 3L8 19zM14 7l3 3", plan: "M5 5h14v14H5zM5 12h14M12 5v14", essais: "M9 3h6M10 3v6L5 19a1.5 1.5 0 0 0 1.4 2h11.2a1.5 1.5 0 0 0 1.4-2L14 9V3M7.5 15h9", resultats: "M4 20h16M7 20v-7M12 20V5M17 20v-11", confirmer: "M12 3l8 3v6c0 5-3.5 8-8 9c-4.5-1-8-4-8-9V6zM8.5 12l2.5 2.5l4.5-5", rapport: "M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6" };
+const ICONS = { formation: "M12 6C9 4 6 4 3 5v14c3-1 6-1 9 1c3-2 6-2 9-1V5c-3-1-6-1-9 1zM12 6v14", accueil: "M3 11L12 4l9 7M6 9.5V20h12V9.5", decrire: "M4 20l1-4L16.5 4.5l3 3L8 19zM14 7l3 3", plan: "M5 5h14v14H5zM5 12h14M12 5v14", essais: "M9 3h6M10 3v6L5 19a1.5 1.5 0 0 0 1.4 2h11.2a1.5 1.5 0 0 0 1.4-2L14 9V3M7.5 15h9", resultats: "M4 20h16M7 20v-7M12 20V5M17 20v-11", confirmer: "M12 3l8 3v6c0 5-3.5 8-8 9c-4.5-1-8-4-8-9V6zM8.5 12l2.5 2.5l4.5-5", rapport: "M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6" };
 const icon = id => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="${ICONS[id]}"/></svg>`;
 /* Cadre ------------------------------------------------------------------ */
 function frame() {
   const S = state.study, ok = { decrire: S && !state.missing.length, plan: S?.runs.length, essais: state.complete, resultats: false, confirmer: S && Object.values(S.confirmation || {}).flat().some(v => v != null), rapport: false };
   $("#nav").innerHTML = `<div class="brand"><img src="logo.svg" alt=""><span>Plan<br>d'Expérience</span></div>
-<button data-go="accueil" ${view === "accueil" ? 'aria-current="page"' : ""} title="Accueil"><i aria-hidden="true">${icon("accueil")}</i><span>Accueil</span></button>` +
+<button data-go="accueil" ${view === "accueil" ? 'aria-current="page"' : ""} title="Accueil"><i aria-hidden="true">${icon("accueil")}</i><span>Accueil</span></button>
+<button data-go="formation" ${view === "formation" ? 'aria-current="page"' : ""} title="Formation"><i aria-hidden="true">${icon("formation")}</i><span>Formation</span></button>` +
     VIEWS.map(([id, name]) => `<button data-go="${id}" title="${words(name)}" ${S ? "" : "disabled"} class="${ok[id] ? "done" : ""}" ${view === id ? 'aria-current="page"' : ""}><i aria-hidden="true">${icon(id)}${ok[id] ? "<u>✓</u>" : ""}</i><span>${words(name)}</span></button>`).join("") +
     `<footer>Version ${esc(state.version || home?.version)}<br>Vos données restent sur ce PC.</footer>`;
   const bar = $("#bar");
-  bar.hidden = view === "accueil";
+  bar.hidden = FREE.has(view);
   bar.innerHTML = S ? `<b>${esc(S.name || "Nouvelle étude")}</b><span class="s">Enregistré</span><button id="undo" ${state.undo ? "" : "disabled"}>Annuler</button>` : "";
 }
 const HTML = {}, AFTER = {};
@@ -95,7 +98,7 @@ async function render(top) {
   await AFTER[view]?.();
   main.dataset.ready = mine;
 }
-async function go(target) { $("#toast").classList.remove("on"); if (!await leave()) return; if (target !== "accueil" && !state.study) return; view = target; if (target === "resultats") { step = 0; tab = "resultat"; } if (target === "essais") firstEmpty(); await render(true); main.focus({ preventScroll: true }); }
+async function go(target) { $("#toast").classList.remove("on"); if (!await leave()) return; if (!FREE.has(target) && !state.study) return; view = target; lesson = 0; if (target === "resultats") { step = 0; tab = "resultat"; } if (target === "essais") firstEmpty(); await render(true); main.focus({ preventScroll: true }); }
 async function leave() { if (view !== "decrire" || !state.study) return true; return saveDescription(); }
 
 /* Accueil ---------------------------------------------------------------- */
@@ -117,6 +120,13 @@ HTML.accueil = async () => {
 <p class="s">Vos études sont dans ${esc(home.folder)}. <button class="link" data-show="folder">Ouvrir le dossier</button></p></div>`;
 };
 AFTER.accueil = () => $$("[data-w]").forEach(e => e.style.width = 100 * e.dataset.w + "%");
+
+/* Formation -------------------------------------------------------------- */
+const LESSONS = [["Une poutre", "Quelle dimension la rend plus rigide ?", "Environ 10 minutes, aucune connaissance demandée"], ["Une poutre allégée", "Jusqu'où l'alléger sans qu'elle plie trop ?", "Environ 10 minutes, après le niveau 1"], ["Une équerre", "L'alléger sans la casser ni la faire plier", "Environ 15 minutes, après les niveaux 1 et 2"]];
+let lesson = 0;
+HTML.formation = () => lesson ? `<div class="lesson"><div class="row"><button data-lesson="0">Toutes les leçons</button>${lesson < LESSONS.length ? `<button data-lesson="${lesson + 1}">Niveau ${lesson + 1}</button>` : ""}</div><iframe src="formation/niveau-${lesson}.html" title="Leçon, niveau ${lesson}"></iframe></div>` : `<div class="pg"><div><h1>Apprendre par l'exemple</h1><p class="lead">Des pièces simples, calculées avec Creo Simulate. Vous cherchez d'abord à la main, puis vous suivez l'étude faite avec le logiciel.</p></div>
+<div class="cases">${LESSONS.map(([name, question, time], i) => `<button data-lesson="${i + 1}"><span class="s">Niveau ${i + 1}</span><b>${name}</b><span>${question}</span><span class="s">${time}</span></button>`).join("")}</div>
+<p class="s">Les leçons ne touchent pas à vos études.</p></div>`;
 
 /* Décrire ---------------------------------------------------------------- */
 let draft = null;
@@ -463,6 +473,7 @@ const saveContext = () => saving = saving.catch(() => {}).then(async () => {
 /* Actions ---------------------------------------------------------------- */
 const CLICK = {
   go: b => go(b.dataset.go),
+  lesson: async b => { lesson = +b.dataset.lesson; await render(true); main.focus({ preventScroll: true }); },
   new: async b => { adopt(await api("new", { kind: b.dataset.new })); resp = cur = chosen = 0; axes = advice = draft = null; view = b.dataset.new === "example" ? "resultats" : "decrire"; step = 0; tab = "resultat"; await render(true); },
   open: async b => { adopt(await api("open", { file: b.dataset.open })); resp = chosen = step = 0; tab = "resultat"; axes = advice = draft = null; view = state.complete ? "resultats" : state.study.runs.length ? "essais" : "decrire"; firstEmpty(); await render(true); },
   show: b => api("show", { target: b.dataset.show }),

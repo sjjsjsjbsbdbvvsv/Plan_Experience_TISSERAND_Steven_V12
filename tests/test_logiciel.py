@@ -13,7 +13,7 @@ import pytest
 from logiciel import cours
 from logiciel.dossier import write_story
 from logiciel.etude import Library, UserError, advice_for, safe_name
-from logiciel.serveur import Session, start
+from logiciel.serveur import WEB, Session, start
 
 
 @pytest.fixture
@@ -42,6 +42,21 @@ def fill(session, value):
         settings = dict(zip(names, run["settings"]))
         answer = session.do_measure(index, [value(index, settings)], confirmed=True)
     return answer
+
+
+def test_lessons_open_without_internet():
+    """Le logiciel n'exécute aucun script écrit dans une page, et rien ne doit venir d'ailleurs."""
+    folder = WEB / "formation"
+    pages = sorted(folder.glob("niveau-*.html"))
+    screens = (WEB / "app.js").read_text(encoding="utf-8")
+    assert len(pages) == len(re.findall(r'"Environ \d+ minutes', screens)) == 3
+    for page in pages:
+        text = page.read_text(encoding="utf-8")
+        script = page.with_suffix(".js").read_text(encoding="utf-8")
+        assert not re.search(r"<script>|<style>|\son\w+=", text)
+        assert not re.search(r"https?://", text + script)
+        for link in re.findall(r'(?:src|href)="([^"]+)"', text) + re.findall(r"[0-9a-f]{12}\.\w+", script):
+            assert (folder / link).resolve().is_file(), link
 
 
 def test_example_gives_the_published_statistics(measured):

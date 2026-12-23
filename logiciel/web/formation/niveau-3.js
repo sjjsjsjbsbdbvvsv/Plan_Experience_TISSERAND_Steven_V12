@@ -1,0 +1,59 @@
+{
+const $=(s,r=document)=>r.querySelector(s),fr=(v,n)=>v.toFixed(n).replace('.',',');
+const nb=t=>t.replace(/ ([?!:;»])/g,'\u00a0$1').replace(/« /g,'«\u00a0').replace(/(\d) (mm|%|N\b|g\b|MPa|×|calculs)/g,'$1\u00a0$2').replace(/× /g,'×\u00a0');
+const bars=(t,l,c='')=>{const M=Math.max(...l.map(x=>Math.abs(x[1])));return `<div class="st" style="gap:8px"><h3>${t}</h3>${l.map(([a,v,x])=>`<div class="bar"><span>${a}</span><span><b class="${c}" style="width:${Math.abs(v)/M*100}%"></b></span><span>${x}</span></div>`).join('')}</div>`};
+const table=r=>`<table class="cmp">${r.map((l,i)=>`<tr>${l.map(c=>i?`<td>${c}</td>`:`<th>${c}</th>`).join('')}</tr>`).join('')}</table>`;
+function lecon(S,IMG){
+ const fig=([i,c,s])=>`<figure${s?' style="max-width:360px"':''}><button data-i="${i}" aria-label="Agrandir la capture"><img src="${IMG[i]}" alt="${nb(c)}"></button><figcaption>${nb(c)}</figcaption></figure>`;
+ $('#m').innerHTML=S.map((s,k)=>`<section class="band ${k%2?'pale':''}"><div class="in"><h2>${nb(s.t)}</h2><div class="two"><div class="st">${s.p.map(x=>`<p>${nb(x)}</p>`).join('')}${s.n?`<ol class="num">${s.n.map((x,j)=>`<li><i>${j+1}</i><span>${nb(x)}</span></li>`).join('')}</ol>`:''}${s.x||''}</div><div class="st figs">${s.f.map(fig).join('')}</div><div class="st"><fieldset class="quiz"><h3>${nb(s.q)}</h3><div class="row">${s.a.map((x,j)=>`<button data-q="${k}" data-j="${j}">${nb(x[0])}</button>`).join('')}</div><p class="rep" role="status" hidden></p></fieldset><p class="keep">${nb(s.k)}</p></div></div></div></section>`).join('');
+ $('#m').addEventListener('click',e=>{const i=e.target.closest('[data-i]'),b=e.target.closest('[data-q]');if(i){$('#di').src=IMG[i.dataset.i];$('#dg').showModal()}
+ if(b){const a=S[b.dataset.q].a[b.dataset.j],q=b.closest('.quiz');q.querySelectorAll('button').forEach(x=>x.removeAttribute('data-ok'));b.dataset.ok=a[1];const r=$('.rep',q);r.textContent=nb(a[2]);r.hidden=false}});
+ $('#dc').addEventListener('click',()=>$('#dg').close());
+}
+/* Défi du haut de page : curseurs, mesures, limites, record du lecteur. */
+function defi(D,calc,draw,after){
+ let rec=null;$('#ctl').innerHTML=D.map(([n,a,b,s,v],i)=>`<label class="ctl" for="r${i}"><div><span>${n}</span><span id="o${i}"></span></div><input type="range" id="r${i}" min="${a}" max="${b}" step="${s}" value="${v}"></label>`).join('');
+ const go=()=>{const x=D.map((d,i)=>+$('#r'+i).value);x.forEach((v,i)=>$('#o'+i).textContent=fr(v,D[i][5])+'\u00a0mm');const r=calc(x);draw(x,r);
+ const ok=r.every(m=>m.l==null||m.v<=m.l);$('#met').innerHTML=r.map(m=>`<div><span>${m.n}</span><b>${fr(m.v,m.d)}\u00a0${m.u}</b>${m.l==null?'':`<span class="${m.v<=m.l?'ok':'no'}">${m.v<=m.l?'Limite tenue':'Trop : '+fr(m.l,m.d)+'\u00a0'+m.u+' au plus'}</span>`}</div>`).join('');
+ if(ok&&(!rec||r[0].v<rec.v))rec={v:r[0].v,x};$('#rec').textContent=rec?`Votre meilleur essai : ${fr(rec.v,0)}\u00a0g, avec ${rec.x.map((v,i)=>fr(v,D[i][5])).join(' × ')}\u00a0mm.`:'Aucun essai ne tient encore les limites.';after&&after(rec)};
+ $('#ctl').addEventListener('input',go);go();
+}
+
+const IMG={"3decrire": "c79cd8bd826e.webp", "3cube": "b317664a30b1.webp", "3essai": "9b4501ea1c32.webp", "3effets-contrainte": "88520001da90.webp", "3effets-fleche": "93657b80c841.webp", "3conseil": "97935880d45f.webp", "3couleurs": "b077feb568bb.webp"};
+
+const S=[
+{t:"Étape 1. Poser trois mesures, dont deux limites",p:["La pièce a maintenant une forme plus proche de la réalité : un bras, un trou et deux congés, ces arrondis dans les angles.","On règle l'épaisseur du bras (8 à 14 mm), le rayon des congés (4 à 12 mm) et le diamètre du trou (10 à 20 mm)."],
+f:[["3decrire","L'écran Décrire, avec trois mesures."]],n:["La masse : la plus petite valeur.","La contrainte : 90 MPa au plus.","La flèche : 0,25 mm au plus."],
+q:"Votre acier se déforme définitivement à 235 MPa. Où mettre votre coefficient de sécurité ?",a:[["Nulle part, le logiciel s'en occupe",0,"Non. Le logiciel couvre seulement l'erreur de sa prévision. La sécurité de la pièce reste votre décision."],["Dans la limite que je saisis",1,"Oui. Avec un coefficient de 2,6 par exemple, 235 devient environ 90 MPa. C'est cette valeur qu'on entre."],["Dans le résultat, à la fin",0,"Trop tard : le logiciel aurait déjà choisi une pièce trop légère."]],
+k:"La limite saisie est la vôtre : sécurité comprise."},
+{t:"Étape 2. Aller jusque dans les coins",p:["Ici, toutes les combinaisons de dimensions sont fabricables. On ne coche donc pas « Pousser tous les réglages à fond est risqué ».","Le logiciel conseille alors un autre plan, le composite centré : 15 calculs, avec les 8 coins du cube."],
+f:[["3cube","Les 15 calculs : les coins, le milieu des faces et le centre."],["3essai","Trois résultats à recopier après chaque calcul."]],n:["La masse.","La contrainte maximale, appelée von Mises dans Creo.","La flèche."],
+q:"Qu'apportent les coins, par rapport au plan de la poutre ?",a:[["De meilleures prévisions près des extrêmes",1,"Oui. Au niveau 2, le logiciel demandait de confirmer un coin jamais calculé. Ici, il les connaît."],["Rien, c'est seulement plus long",0,"Il y a deux calculs de plus, mais le modèle connaît aussi les extrêmes de la plage."],["Ils remplacent la vérification finale",0,"Non. On vérifie toujours le réglage retenu."]],
+k:"Si toutes les combinaisons sont possibles, laissez le plan aller dans les coins."},
+{t:"Étape 3. Accepter une surprise",p:["L'épaisseur domine, comme prévu. Le trou fait monter la contrainte de 20 MPa. Mais le congé n'a pas d'effet visible sur la contrainte.","Pourtant, un congé sert justement à réduire la contrainte dans un angle."],
+x:bars("Changement de la contrainte",[["Épaisseur",104,"− 104 MPa"],["Trou",20,"+ 20 MPa"],["Congé",.8,"non visible"]],'w'),
+f:[["3effets-contrainte","L'écran Résultats, étape Effets, pour la contrainte."],["3effets-fleche","Pour la flèche, le congé compte un peu : il raidit l'équerre."]],
+q:"Comment expliquer que le congé ne change rien à la contrainte maximale ?",a:[["Le logiciel se trompe",0,"Les 15 calculs de Creo le montrent directement : 144 MPa avec un congé de 4 mm, 149 MPa avec 12 mm."],["La contrainte la plus forte est ailleurs",1,"Oui. À l'étape 6, les couleurs de Creo le confirment sur l'équerre conseillée : le rouge est au bord du trou, pas dans l'angle."],["Un congé ne sert jamais à rien",0,"Il ne change rien ici, dans ces plages. Avec un trou plus petit ou plus loin, l'angle pourrait redevenir le point faible."]],
+k:"« Aucun effet visible » est une information. Cherchez la raison physique."},
+{t:"Étape 4. Trouver le compromis",p:["Le logiciel conseille 10,6 mm d'épaisseur, des congés de 4 mm et un trou de 12,1 mm. Il prévoit 638 g, 86 MPa et 0,233 mm.","Agrandir le trou allège un peu, mais fait monter la contrainte. Il faudrait alors épaissir le bras, ce qui coûte bien plus lourd."],
+x:'<p id="duel" class="keep" role="status"></p>',f:[["3conseil","L'écran Résultats, étape Réglage conseillé. Les deux limites sont tenues."]],
+q:"Pourquoi le logiciel garde-t-il le plus petit congé ?",a:[["Il pèse moins, et la contrainte n'en dépend pas",1,"Oui. Un grand congé ajoute 17 g. Il réduit un peu la flèche, mais l'épaisseur s'en charge déjà."],["Il est plus facile à usiner",0,"Le logiciel ne connaît pas votre atelier. Si l'usinage compte, changez la plage du congé."]],
+k:"Le logiciel ne connaît que ce que vous avez saisi. Le reste, c'est votre métier."},
+{t:"Étape 5. Comprendre la marge",p:["Vous avez peut-être trouvé une équerre plus légère, avec une contrainte juste sous 90 MPa. Nous l'avons essayée : 10,34 mm, congés de 4,04 mm et trou de 11,96 mm.","Le modèle prévoyait 90,0 MPa. Creo a donné 91,5 MPa : la limite est dépassée, pour 8 g gagnés."],
+x:table([["Équerre","Prévu","Creo"],["Pile à la limite","90,0 MPa","91,5 MPa"],["Conseillée","86 MPa (82 à 90)","87,5 MPa"]]),f:[],
+q:"Pourquoi le logiciel vise-t-il 86 MPa quand la limite est 90 ?",a:[["Il est trop prudent",0,"L'essai pile à la limite montre le contraire : sans cette marge, on dépasse."],["Pour arrondir",0,"Non, ce n'est pas un arrondi : la marge est calculée à partir de l'erreur du modèle."],["Pour que toute la fourchette reste sous 90",1,"Oui. Un vrai calcul devrait tomber entre 82 et 90 MPa. Même le haut de la fourchette respecte la limite."]],
+k:"Ne visez jamais pile la limite avec un modèle : son erreur peut vous faire passer de l'autre côté."},
+{t:"Étape 6. Vérifier, et douter aussi de Creo",p:["On calcule l'équerre conseillée dans Creo et on compare.","Mais Creo aussi fait une approximation. Il découpe la pièce en morceaux, le maillage. Avec notre maillage grossier, il estime lui-même son erreur sur la contrainte entre 9 et 16 %."],
+x:table([["Équerre conseillée","Prévu","Creo"],["Contrainte","86 MPa","87,5 MPa"],["Flèche","0,233 mm","0,232 mm"],["Masse","638 g","638 g"]]),f:[["3couleurs","L'équerre conseillée dans Creo. En rouge, la contrainte la plus forte : elle est au bord du trou."]],
+q:"Le modèle et Creo sont d'accord. La pièce réelle tiendra-t-elle ?",a:[["Oui, c'est prouvé",0,"Le modèle suit bien Creo, mais si Creo se trompe, le modèle se trompe avec lui."],["Il faut d'abord affiner le maillage",1,"Oui. On relance avec un maillage plus fin autour du trou. Si la contrainte ne bouge presque plus, on peut s'y fier. Une pièce importante mérite aussi un essai réel."]],
+k:"Un plan d'expérience ne corrige pas une simulation approximative. Contrôlez le maillage avant de lancer le plan."}];
+lecon(S,IMG);
+const C={m:[650.860227,89.40668,8.6001,-10.14318,0,-2.766325,0,0,2.150067,-1.690533],c:[4.440546,-.536102,.012645,.111837,-.005005,-.016095,.000961,.089167,.00114,.051096],f:[-1.592677,-.797053,-.075268,.095421,.006373,-.000433,.009185,.113802,-.004928,.018451]};
+const mod=(k,[e,r,d])=>{const a=(e-11)/3,b=(r-8)/4,c=(d-15)/5;return [1,a,b,c,a*b,a*c,b*c,a*a,b*b,c*c].reduce((s,v,i)=>s+v*C[k][i],0)};
+const draw=([e,r,d])=>{const s=2.45,P=([x,y,z])=>[46+s*(x+.45*z),160-s*(y+.3*z)],J=a=>a.map(p=>P(p).map(v=>v.toFixed(1)).join()).join(' '),G=(a,c)=>`<polygon points="${J(a)}" fill="${c}"/>`,arc=(cx,cy,a,b)=>Array.from({length:13},(_,i)=>a+(b-a)*i/12).map(t=>[cx+r*Math.cos(t),cy+r*Math.sin(t)]),p=Math.PI;
+const lo=arc(10+r,-r,p,p/2),up=arc(10+r,e+r,1.5*p,p),z=(l,k)=>l.map(q=>[...q,k]),strip=(l,c)=>G([...z(l,0),...z(l,40).reverse()],c);
+const front=[[0,-45],[10,-45],...lo,[110,0],[110,e],...up,[10,55],[0,55]],hole=k=>Array.from({length:37},(_,i)=>i/18*p).map(t=>[45+d/2*Math.cos(t),k,20+d/2*Math.sin(t)]);
+$('#sv').innerHTML=`<defs><clipPath id="h"><polygon points="${J(hole(e))}"/></clipPath></defs><path d="M0 0H46V330H0Z" fill="#33437f"/><path d="M46 0H92V240L46 330Z" fill="#26346a"/>`+strip([[10,-45],[10,-r]],'#2a57b8')+strip(lo,'#23499b')+strip([[0,55],[10,55]],'#d5e2ff')+strip([[10,e+r],[10,55]],'#3a6cd4')+strip(up,'#7fa6f6')+strip([[10+r,e],[110,e]],'#bcd2ff')+`<polygon points="${J(hole(e))}" fill="#1c3570"/><g clip-path="url(#h)"><polygon points="${J(hole(0))}" fill="#0d1738"/></g>`+strip([[110,0],[110,e]],'#2a57b8')+G(front.map(q=>[...q,0]),'#5b8ff5')+(()=>{const [x,y]=P([110,e,20]);return `<path d="M${x} ${y-50}v36" stroke="#ff7a1a" stroke-width="6"/><path d="M${x-10} ${y-18}h20l-10 15Z" fill="#ff7a1a"/><text x="${x-14}" y="${y-34}" text-anchor="end" fill="#fff" font-size="17" font-weight="600">500 N</text>`})()};
+defi([["Épaisseur du bras",8,14,.05,12,2],["Rayon des congés",4,12,.1,8,1],["Diamètre du trou",10,20,.1,15,1]],x=>[{n:'Masse',v:mod('m',x),u:'g',d:0},{n:'Contrainte',v:Math.exp(mod('c',x)),u:'MPa',d:1,l:90},{n:'Flèche',v:Math.exp(mod('f',x)),u:'mm',d:3,l:.25}],draw,r=>{$('#duel').textContent=!r?"Votre défi : aucune équerre ne tient encore les deux limites.":r.v<637.5?`Votre défi : ${fr(r.v,0)}\u00a0g, plus léger que le logiciel ! Mais regardez l'étape 5 avant de fêter ça.`:`Votre défi : ${fr(r.v,0)}\u00a0g. Le logiciel prévoit 638\u00a0g, en gardant une marge.`});
+
+}

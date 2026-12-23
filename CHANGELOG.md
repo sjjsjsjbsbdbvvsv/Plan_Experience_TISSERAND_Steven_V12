@@ -1,7 +1,8 @@
 # Historique des évolutions
 
-## Version suivante
+## V13.3.0 : formation
 
+- Nouvelle entrée « Formation » : trois leçons à essayer, d'une poutre à une équerre, qui s'ouvrent sans Internet.
 - Écrans d'une simulation : « moins de calculs » au lieu de « moins d'calculs ».
 
 ## V13.2.3 : marges et coins non calculés

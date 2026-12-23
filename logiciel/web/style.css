@@ -1,9 +1,3 @@
-@font-face{font-family:Barlow;font-weight:400;src:url(polices/barlow-latin-400-normal.woff2)}
-@font-face{font-family:Barlow;font-weight:500;src:url(polices/barlow-latin-500-normal.woff2)}
-@font-face{font-family:Barlow;font-weight:600;src:url(polices/barlow-latin-600-normal.woff2)}
-@font-face{font-family:Barlow;font-weight:700;src:url(polices/barlow-latin-700-normal.woff2)}
-@font-face{font-family:"Barlow Semi Condensed";font-weight:600;src:url(polices/barlow-semi-condensed-latin-600-normal.woff2)}
-@font-face{font-family:"Barlow Semi Condensed";font-weight:700;src:url(polices/barlow-semi-condensed-latin-700-normal.woff2)}
 :root{--navy:#13204a;--blue:#2563d9;--sky:#f2f6fd;--sky2:#d3dcec;--ink:#131a33;--mut:#4a5573;--line:#d3dcec;--field:#8490ab;--or:#ff7a1a;--pale:#5b8ff5;--onnavy:#c9d6f3;
 --ok:#157347;--okb:#e2f5ec;--wa:#96400a;--wab:#ffeeda;--ko:#a81d2f;--kob:#fde6e9;--cond:"Barlow Semi Condensed",Barlow,sans-serif}
 *{box-sizing:border-box}
@@ -36,6 +30,7 @@ main:focus{outline:0}
 #nav i svg{width:26px;height:26px}
 #nav i u{position:absolute;right:-6px;bottom:-5px;width:17px;height:17px;border-radius:50%;background:var(--pale);color:var(--navy);font:700 11px/17px Barlow;text-align:center;text-decoration:none}
 #nav [aria-current] i{color:var(--blue)}
+.lesson{display:grid;grid-template-rows:auto minmax(0,1fr);height:100%}.lesson .row{padding:10px 32px;border-bottom:1px solid var(--line)}.lesson iframe{width:100%;height:100%;border:0}
 .cases{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px}
 .cases button{display:grid;gap:4px;align-content:start;text-align:left;font-weight:400;padding:14px 16px}
 .cases b{font:600 19px/1.2 var(--cond)}.cases .mark{margin-top:4px;font-size:14px}
@@ -44,7 +39,7 @@ main:focus{outline:0}
 #body{display:grid;grid-template-rows:auto minmax(0,1fr);min-width:0;height:100vh}
 #bar{display:flex;align-items:center;gap:12px;padding:8px 32px;border-bottom:1px solid var(--line);min-height:60px}
 #bar b{font:600 19px var(--cond);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#main{overflow:auto;scrollbar-gutter:stable}
+#main{grid-row:2;overflow:auto;scrollbar-gutter:stable}
 .pg{padding:28px 32px 48px;display:grid;gap:24px;max-width:1280px}
 .row{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
 .end{justify-content:space-between;border-top:1px solid var(--line);padding-top:20px}

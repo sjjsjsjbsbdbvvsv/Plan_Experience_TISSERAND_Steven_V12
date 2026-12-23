@@ -227,6 +227,26 @@ class Course:
         page.locator("#toplan").click()
         self.expect("Quel plan vous faut-il", "Conseillé")
 
+    def training(self) -> None:
+        """Ouvrir chaque leçon, bouger un curseur, répondre et agrandir une image."""
+        page = self.page
+        page.locator('#nav [data-go="formation"]').click()
+        self.expect("Apprendre par l'exemple", "Une équerre")
+        self.picture("formation")
+        for level in (1, 2, 3):
+            page.locator(f'[data-lesson="{level}"]').click()
+            lesson = page.frame_locator("iframe")
+            lesson.locator("footer").wait_for()
+            assert page.locator("iframe").bounding_box()["height"] > 400
+            lesson.locator("input[type=range]").first.press("ArrowLeft")
+            lesson.locator("section [data-q]").first.click()
+            lesson.locator(".rep:not([hidden])").first.wait_for()
+            lesson.locator("[data-i]").first.click()
+            assert lesson.locator("#dg img").evaluate("image => image.decode().then(() => image.naturalWidth > 0)")
+            lesson.locator("#dc").click()
+            self.picture(f"formation-niveau-{level}")
+            page.locator('[data-lesson="0"]').click()
+
     def previous_version(self) -> None:
         """Une étude faite avec la version 13.0.0 s'ouvre avec ses mesures et sa confirmation."""
         page = self.page
@@ -270,6 +290,8 @@ def main() -> int:
             print("réussi : failed_run", flush=True)
             course.use_case()
             print("réussi : use_case", flush=True)
+            course.training()
+            print("réussi : training", flush=True)
             if options.ancienne:
                 course.previous_version()
                 print("réussi : previous_version")
