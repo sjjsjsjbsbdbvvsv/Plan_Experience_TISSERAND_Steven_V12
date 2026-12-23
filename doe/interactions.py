@@ -85,7 +85,7 @@ def _shared_part(own: np.ndarray, other: np.ndarray) -> float:
 
 
 def mains_mixed_with_pairs(result: DOEModelResult) -> bool:
-    """Vrai si une interaction peut se faire passer pour l'effet d'un facteur seul."""
+    """Vrai si une interaction absente du modèle peut se faire passer pour l'effet d'un facteur seul."""
     categorical = set(result.categorical_factors)
     names, data = result.original_to_internal, result.clean_internal
 
@@ -97,8 +97,10 @@ def mains_mixed_with_pairs(result: DOEModelResult) -> bool:
     return any(
         _shared_part(columns((factor,)), columns(pair)) > 0.05
         for pair in combinations(varied, 2)
+        # Une paire déjà dans le modèle a son propre terme : elle ne fausse plus les facteurs seuls.
+        if pair not in result.terms
         for factor in varied
-        if factor not in pair
+        if factor not in pair and (factor,) in result.terms
     )
 
 

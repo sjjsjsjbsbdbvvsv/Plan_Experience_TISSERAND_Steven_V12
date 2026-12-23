@@ -249,15 +249,19 @@ def specs(study: dict[str, Any]) -> list[FactorSpec]:
 
 def advice_for(study: dict[str, Any]) -> PlanAdvice:
     needs = study["needs"]
-    return advise_plan(
-        specs(study),
-        StudyNeeds(
-            goal=needs["goal"],
-            maximum_runs=needs["maximum_runs"],
-            extremes_risky=needs["extremes_risky"],
-            simulation=needs["simulation"],
-        ),
-    )
+    try:
+        return advise_plan(
+            specs(study),
+            StudyNeeds(
+                goal=needs["goal"],
+                maximum_runs=needs["maximum_runs"],
+                extremes_risky=needs["extremes_risky"],
+                simulation=needs["simulation"],
+            ),
+        )
+    except ValueError as error:
+        # Le conseil explique lui-même ce qui ne va pas.
+        raise UserError(str(error)) from error
 
 
 def _plain(value: Any) -> Any:
@@ -396,9 +400,13 @@ def import_values(study: dict[str, Any], imported: pd.DataFrame) -> tuple[dict[s
         for position, name in enumerate(names):
             value = merged.loc[index, name]
             value = None if pd.isna(value) else float(value)
-            if value != run["values"][position]:
+            before = run["values"][position]
+            # Excel garde quinze chiffres : la même mesure peut revenir avec un écart infime.
+            if value is not None and before is not None and math.isclose(value, before, rel_tol=1e-12):
+                continue
+            if value != before:
                 changes.append(
-                    {"run": index + 1, "name": name, "before": run["values"][position], "after": value}
+                    {"run": index + 1, "name": name, "before": before, "after": value}
                 )
                 run["values"][position] = value
         if all(value is not None for value in run["values"]):

@@ -107,9 +107,16 @@ class Analysis:
             conclusion = conclude(result, diagnostic, unit=response["unit"], useful=useful)
             self.can_simplify[name] = conclusion.simplified is not None
             if conclusion.simplified is not None and study["simplified"].get(name):
-                result = conclusion.simplified
+                full, result = conclusion, conclusion.simplified
                 diagnostic = compute_diagnostics(result, alpha=ALPHA)
                 conclusion = conclude(result, diagnostic, unit=response["unit"], useful=useful)
+                # Les réglages retirés gardent le jugement du modèle complet.
+                known = {size.factor: size for size in full.sizes}
+                conclusion.sizes = [
+                    known[size.factor] if size.high != size.high else size for size in conclusion.sizes
+                ]
+                if set(conclusion.not_seen) == set(full.not_seen):
+                    conclusion.unseen = full.unseen
             self._explain_missing(conclusion, result, count)
             self.models[name] = result
             self.diagnostics[name] = diagnostic

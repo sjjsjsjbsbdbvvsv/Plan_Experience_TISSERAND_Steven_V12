@@ -89,6 +89,8 @@ def _margins(result: DOEModelResult, contrasts: np.ndarray, alpha: float) -> np.
 def effect_size(result: DOEModelResult, factor: str, visible: set[Term]) -> EffectSize:
     """Taille d'un effet, dans l'unité de la réponse."""
     demonstrated = any(factor in term for term in visible)
+    if not any(factor in term for term in result.terms):
+        return EffectSize(factor, np.nan, np.nan, np.nan, demonstrated)
     levels = _levels(result, factor)
     best, low, high = 0.0, 0.0, 0.0
     for rows in _contexts(result, factor, visible):

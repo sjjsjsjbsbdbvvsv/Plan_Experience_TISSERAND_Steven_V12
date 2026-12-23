@@ -73,6 +73,8 @@ class Course:
             self.fill(f"responses.{index}.name", response["name"])
             self.fill(f"responses.{index}.unit", response["unit"])
             page.locator(f'[data-f="responses.{index}.goal"]').select_option(response["goal"])
+        # Seuil choisi pour l'essai du logiciel, il ne vient pas de l'article.
+        self.fill("responses.0.useful", "0,35")
         self.picture("description")
         page.locator("#toplan").click()
 
@@ -108,12 +110,12 @@ class Course:
             page.locator('[data-v="1"]').fill(french(values[1]))
             if number == 1:
                 self.picture("saisie-essai")
-            page.locator("#run button").click()
+            page.locator("#run button.go").click()
             page.locator("#problem:not([hidden])").or_(
                 page.get_by_text(f"Essai {min(number + 1, total)} sur {total}")
             ).first.wait_for()
             if page.locator("#problem:not([hidden])").count():  # Valeur inhabituelle : on confirme.
-                page.locator("#run button").click()
+                page.locator("#run button.go").click()
         self.expect("Tous les essais sont mesurés")
         assert not any(left.values()), "Le plan ne contient pas tous les essais publiés"
         page.locator('#main [data-go="resultats"]').click()
@@ -123,7 +125,7 @@ class Course:
         steps = [
             ("anova", ["Quels effets sont prouvés", "494,5", "Pression de maintien × Temps de refroidissement"]),
             ("qualite", ["Peut-on croire le modèle", "99,4 %", "89,8 %"]),
-            ("effets", ["Qu'est-ce qui compte", "Pression de maintien compte"]),
+            ("effets", ["Qu'est-ce qui compte", "Pression de maintien compte", "trop faible pour compter", "Prouvé, et assez grand"]),
             ("interactions", ["Interaction nette", "Pression de maintien et Temps de refroidissement interagissent"]),
             ("surfaces", ["Où est la bonne zone", "Écart de forme selon"]),
             ("reglage", ["Le réglage conseillé", "43,8", "60"]),
@@ -170,6 +172,26 @@ class Course:
         self.expect("Protège-tibia au complet", "15 essais sur 15")
         self.picture("accueil")
 
+    def failed_run(self) -> None:
+        """Une pièce ratée après coup : on continue sans elle, puis on annule."""
+        page = self.page
+        page.locator("[data-open]").first.click()
+        self.expect("Quels effets sont prouvés")
+        page.locator('#nav [data-go="essais"]').click()
+        self.expect("Essai 1 sur 15")
+        page.locator('[data-v="0"]').fill("")
+        page.locator("#skip").click()
+        page.get_by_role("button", name="Continuer sans").click()
+        self.expect("Tous les essais sont traités", "manquante")
+        self.picture("essai-impossible")
+        page.locator('#main [data-go="resultats"]').click()
+        page.locator('.steps [data-step="1"]').click()
+        self.expect("Un essai n'a pas de mesure sur 15")
+        self.picture("qualite-sans-un-essai")
+        page.locator("#undo").click()
+        page.locator('#nav [data-go="essais"]').click()
+        self.expect("Tous les essais sont mesurés")
+
 
 def main() -> int:
     parser = argparse.ArgumentParser()
@@ -197,7 +219,9 @@ def main() -> int:
                 part()
                 print("réussi :", part.__name__, flush=True)
             course.report(options.documents)
-            print("réussi : report")
+            print("réussi : report", flush=True)
+            course.failed_run()
+            print("réussi : failed_run")
         except BaseException:
             course.picture("ECHEC")
             print("Messages de la page :", course.errors)

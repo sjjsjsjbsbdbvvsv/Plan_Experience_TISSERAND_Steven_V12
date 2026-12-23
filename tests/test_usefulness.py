@@ -1,10 +1,14 @@
 """Écart qui compte : distinguer un effet démontré d'un effet assez grand pour l'atelier."""
 
+from itertools import product
+
 import numpy as np
+import pandas as pd
 import pytest
 from test_advisor import measure, settings
 
 from doe import (
+    AnalysisConfig,
     FactorSpec,
     StudyNeeds,
     advise_plan,
@@ -124,3 +128,57 @@ def test_simulation_has_sizes_without_chance():
     result, _ = measure(advice, factors, lambda d: 50 + 5 * d["R1"] + 0.1 * d["R2"], noise=0)
     verdicts = {size.factor: size.verdict for size in judge_all(result, 1.0).sizes}
     assert verdicts["R1"] == USEFUL and verdicts["R2"] in {TOO_SMALL, EXCLUDED}
+
+
+def fitted(data, factors, **config):
+    result = fit_doe_model(
+        data, response="Masse", factors=factors, config=AnalysisConfig(**config), model_units="coded"
+    )
+    return result, conclude(result, compute_diagnostics(result))
+
+
+def two_levels(count, repeats=1):
+    grid = np.array(list(product([-1.0, 1.0], repeat=count)))
+    return pd.DataFrame(np.tile(grid, (repeats, 1)), columns=[f"R{index + 1}" for index in range(count)])
+
+
+def test_too_few_runs_is_not_called_normal_variation():
+    data = two_levels(2)
+    data["Masse"] = [10, 14.0, 11.2, 14.2]
+    _, found = fitted(data, ["R1", "R2"], include_interactions=False)
+    assert not found.ranking
+    assert "Trop peu d'essais pour trancher" in found.confidence_reasons[0]
+    assert found.next_step.startswith("Répétez")
+
+
+def test_undemonstrated_lead_is_named_as_such():
+    data = two_levels(2)
+    data["Masse"] = [10, 14.0, 11.2, 14.2]
+    _, found = fitted(data, ["R1", "R2"], include_interactions=False)
+    assert "R2" in found.findings[1] and "pas démontré" in found.findings[1]
+
+
+def test_pairs_already_in_the_model_raise_no_doubt():
+    data = two_levels(3, 2).iloc[:-1]
+    data["Masse"] = 50 + 5 * data["R1"] + np.random.default_rng(1).normal(0, 0.3, len(data))
+    _, found = fitted(data, ["R1", "R2", "R3"], include_interactions=True)
+    assert not any("n'interagissent pas" in text for text in found.confidence_reasons)
+
+
+def test_confounded_factor_is_never_called_without_effect():
+    data = two_levels(2, 3)
+    data["R3"] = data["R1"]
+    data["Masse"] = 50 + 5 * data["R1"] + np.random.default_rng(1).normal(0, 0.3, len(data))
+    _, found = fitted(data, ["R1", "R2", "R3"], include_interactions=False)
+    assert "R3" not in found.not_seen
+    assert any("Impossible à juger" in text and "R3" in text for text in found.unseen)
+
+
+@pytest.mark.parametrize(("size", "holds"), [(6, True), (1, False)])
+def test_suspect_value_says_whether_the_conclusion_depends_on_it(size, holds):
+    data = two_levels(3, 3)
+    data["Masse"] = 50 + size * data["R1"] + np.random.default_rng(1).normal(0, 0.3, len(data))
+    data.loc[0, "Masse"] += 12
+    _, found = fitted(data, ["R1", "R2", "R3"], include_interactions=False)
+    assert "s'écarte nettement" in found.confidence_reasons[0]
+    assert ("ne dépend pas" in found.confidence_reasons[1]) == holds

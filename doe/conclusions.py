@@ -268,17 +268,24 @@ def conclude(
         elif answer.status == CLEAR:
             hinted.update(pair)
             clear.append(f"Piste à confirmer : {answer.first} et {answer.second} semblent interagir.")
-    not_seen = [name for name in result.factors if name not in active and name not in hinted]
+    # Un facteur retiré du modèle, car confondu avec d'autres, n'a jamais été jugé.
+    unknown = [name for name in result.factors if name in result.dropped_terms and name not in active]
+    not_seen = [
+        name for name in result.factors if name not in active and name not in hinted and name not in unknown
+    ]
 
     simplified = _simplified(result, visible)
     outliers = _outliers(result, diagnostic)
+    holds = _holds_without(result, outliers, visible) if outliers else False
     reasons, stop = _doubts(result, outliers, bool(active), simplified is not None)
+    if outliers:
+        reasons.insert(1, _without_outliers(outliers, holds))
     if active and mixed:
         reasons.append(
             "Ce plan suppose que les facteurs n'interagissent pas : une forte interaction peut imiter "
             "l'effet d'un réglage."
         )
-    if useful and not active and not hinted and not outliers and all(
+    if useful and not active and not hinted and not unknown and not outliers and all(
         size.verdict == EXCLUDED for size in sizes.values()
     ):
         limit = _with_unit(french_number(useful), unit)
@@ -304,8 +311,17 @@ def conclude(
     if active and unseen_hard and result.split_plot is not None:
         reasons.append(_hard_precision(result, unseen_hard))
     if not active:
-        findings = ["Aucun réglage n'a d'effet démontré sur les essais réalisés."]
-    next_step = _next_step(result, active, bool(unclear), curved, stop, simplified is None, bool(outliers))
+        findings = ["Aucun réglage n'a d'effet démontré sur les essais réalisés.", *_leading(result)]
+    next_step = _next_step(
+        result, active, bool(unclear), curved, stop, simplified is None, bool(outliers) and not holds
+    )
+    unseen = _unseen(not_seen, sizes, unit, useful) if active or useful else []
+    if unknown:
+        unseen.append(
+            f"Impossible à juger avec ce plan : {', '.join(unknown)}. Son effet est confondu avec d'autres."
+            if len(unknown) == 1
+            else f"Impossibles à juger avec ce plan : {', '.join(unknown)}. Leurs effets sont confondus avec d'autres."
+        )
     if active and not outliers and all(
         sizes[name].verdict in {TOO_SMALL, LIKELY_SMALL} for name in active
     ) and not any(sizes[name].verdict == OPEN for name in not_seen):
@@ -325,8 +341,72 @@ def conclude(
         visible,
         list(sizes.values()),
         useful,
-        _unseen(not_seen, sizes, unit, useful) if active or useful else [],
+        unseen,
     )
+
+
+def _error_freedom(result: DOEModelResult) -> float:
+    """Ce qu'il reste d'essais pour mesurer le hasard."""
+    if result.lenth is not None:
+        return float(result.lenth.degrees_of_freedom)
+    return float((result.error_model or result.model).df_resid)
+
+
+def _leading(result: DOEModelResult) -> list[str]:
+    """Le terme qui ressort le plus sans être démontré, s'il se distingue un peu du hasard."""
+    if result.config.deterministic:
+        return []
+    if result.lenth is not None:
+        table = result.lenth.effects
+        row = table.loc[table["Effet"].abs().idxmax()]
+        terms = [term for term in result.terms if ":".join(_plain_term(term)) == row["Terme"]]
+        ratio = abs(row["Effet"]) / result.lenth.pseudo_error if result.lenth.pseudo_error > 0 else 0.0
+        p_values = {term: 2 * stats.t.sf(ratio, result.lenth.degrees_of_freedom) for term in terms}
+    else:
+        p_values = {term: p for term, p in _term_p_values(result).items() if np.isfinite(p)}
+    if not p_values:
+        return []
+    term = min(p_values, key=p_values.get)
+    if p_values[term] > 0.2:
+        return []
+    if len(term) == 1:
+        name = term[0]
+    elif len(set(term)) == 1:
+        name = f"la courbure de {term[0]}"
+    else:
+        name = f"l'interaction entre {term[0]} et {term[1]}"
+    return [
+        f"Ce qui ressort le plus est {name}, mais ce n'est pas démontré (p = "
+        f"{french_number(p_values[term], 2)}). C'est une piste, pas un résultat."
+    ]
+
+
+def _holds_without(result: DOEModelResult, outliers: list[str], visible: set[Term]) -> bool:
+    """Vrai si l'analyse sans les essais douteux retient les mêmes réglages."""
+    data = result.clean_original
+    labels = data["RunOrder"] if "RunOrder" in data else pd.Series(np.arange(1, len(data) + 1))
+    try:
+        other = fit_doe_model(
+            data[~labels.astype(int).astype(str).isin(outliers).to_numpy()],
+            response=result.response,
+            factors=result.factors,
+            categorical_factors=result.categorical_factors,
+            config=result.config,
+            model_units=result.model_units,
+            factor_metadata=result.factor_metadata,
+        )
+        found = _visible_terms(other)
+    except ValueError:
+        return False
+    before = {name for term in _visible_terms(result) or visible for name in term}
+    return found is not None and before == {name for term in found for name in term}
+
+
+def _without_outliers(outliers: list[str], holds: bool) -> str:
+    who = "cet essai" if len(outliers) == 1 else "ces essais"
+    if holds:
+        return f"Sans {who}, les mêmes réglages ressortent : la conclusion ne dépend pas de cette mesure."
+    return f"Sans {who}, les réglages retenus ne seraient pas les mêmes : cette mesure est à vérifier d'abord."
 
 
 def _hard_precision(result: DOEModelResult, names: list[str]) -> str:
@@ -378,7 +458,12 @@ def _doubts(
         listed = ", ".join(outliers)
         reasons.append(f"Les essais {listed} s'écartent nettement des autres : vérifiez leurs mesures.")
     if not any_effect:
-        reasons.append("Les écarts mesurés restent dans la variation normale des mesures.")
+        reasons.append(
+            "Trop peu d'essais pour trancher : il en reste à peine pour mesurer le hasard, donc même un "
+            "grand effet pourrait passer inaperçu."
+            if _error_freedom(result) <= 3 and not result.config.deterministic
+            else "Les écarts mesurés restent dans la variation normale des mesures."
+        )
         return reasons, True
     if result.lenth is not None:
         reasons.append("Sans essai répété, l'erreur est seulement estimée à partir des petits effets.")
@@ -391,6 +476,13 @@ def _doubts(
         reasons.append("Le modèle prévoit moins bien que la simple moyenne : n'utilisez pas ses prévisions.")
     elif np.isfinite(predicted) and adjusted - predicted > 0.2:
         reasons.append("Le modèle colle aux essais mais prévoit nettement moins bien.")
+    elif np.isfinite(predicted) and predicted < 0.5:
+        reasons.append(
+            "Le modèle prévoit moins de la moitié des écarts d'un essai nouveau : les effets sont réels, "
+            "mais les prévisions restent imprécises."
+        )
+    elif not np.isfinite(predicted) and result.lenth is None:
+        reasons.append("Ces essais ne permettent pas de vérifier si le modèle sait prévoir.")
     if _is_curved(result):
         reasons.append("La réponse est courbe entre les extrêmes : le modèle se trompe au milieu des plages.")
     table = result.lack_of_fit
@@ -443,6 +535,8 @@ def _next_step(
     predicted = result.fit_statistics["R2_predit"]
     if not stop and only_model and np.isfinite(predicted) and predicted < 0:
         return "Répétez les essais pour vérifier ces effets avant de chercher un réglage."
+    if stop and _error_freedom(result) <= 3 and not result.config.deterministic:
+        return "Répétez les essais du plan, dans un nouvel ordre tiré au sort : c'est ce qui manque pour trancher."
     if stop:
         return (
             "Élargissez les plages si la machine le permet, ou répétez les essais. Vérifiez aussi que la "

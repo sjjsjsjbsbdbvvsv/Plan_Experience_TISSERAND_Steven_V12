@@ -301,6 +301,21 @@ def _surface_candidates(
     return [box, composite, custom] if needs.extremes_risky else [composite, box, custom]
 
 
+def _sweep(factor: FactorSpec) -> _Candidate:
+    """Un seul réglage, sans hasard : des calculs régulièrement espacés suffisent à tracer la courbe."""
+    levels = list(factor.levels) if len(factor.levels) >= 5 else np.linspace(factor.low, factor.high, 5).tolist()
+    return _Candidate(
+        "Balayage régulier",
+        lambda count: full_factorial([replace(factor, levels=levels)]),
+        "Avec un seul réglage et un calcul sans hasard, des points réguliers suffisent à tracer la courbe.",
+        [_MAINS, _CURVE],
+        [],
+        can_repeat=False,
+        interactions=False,
+        quadratic=True,
+    )
+
+
 def _robust_candidates(factors: list[FactorSpec]) -> list[_Candidate]:
     counts = [len(factor.physical_levels()) for factor in factors]
     names = (
@@ -482,7 +497,15 @@ def advise_plan(factors: list[FactorSpec], needs: StudyNeeds | None = None) -> P
         )
     goal = needs.goal
 
-    if goal == "formule":
+    if needs.simulation and k == 1 and goal != "formule":
+        if factors[0].kind == "categorical":
+            raise ValueError(
+                "Avec un seul réglage et quelques choix, un plan n'apporte rien : lancez un calcul par choix "
+                "et comparez les résultats."
+            )
+        candidates = [_sweep(factors[0])]
+        goal = "regler"
+    elif goal == "formule":
         candidates = _mixture_candidates(factors, needs)
     elif goal == "robustesse" and not needs.simulation:
         candidates = _robust_candidates(factors)
