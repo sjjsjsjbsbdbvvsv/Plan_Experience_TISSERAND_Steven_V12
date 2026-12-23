@@ -53,7 +53,7 @@ Chaque graphique Plotly peut être téléchargé en PNG depuis sa barre d'outils
 - plan factoriel complet à plusieurs niveaux ;
 - plan factoriel fractionnaire, avec la liste des effets confondus ;
 - Plackett-Burman (12 à 48 essais) et criblage définitif ;
-- regroupement des essais pour les facteurs difficiles à changer ;
+- regroupement des essais pour les facteurs difficiles à changer, dans tous ces plans sauf les mélanges ;
 - plans D-optimaux avec limites et combinaisons interdites, plans de mélange (moteur seulement) ;
 - criblage Hadamard ;
 - Taguchi L4, L8, L9, L16, L18 et L27 ;

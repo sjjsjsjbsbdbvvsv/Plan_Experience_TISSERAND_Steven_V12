@@ -74,6 +74,27 @@ def test_hard_to_change_factor_is_grouped_and_analysed_with_its_own_error():
     assert app.session_state["models"]["Masse pièce"].split_plot.whole_df == 2
 
 
+def test_hard_to_change_factor_works_with_an_optimum_plan_and_blocks():
+    app = start()
+    table = app.session_state["factor_table"].copy()
+    table.loc[table["Nom"] == "Température moule", "Difficile_à_changer"] = True
+    app.session_state["factor_table"] = table
+    app.sidebar.radio[0].set_value("Mode expert").run()
+    app.selectbox(key="custom_plan_label").set_value("Plan composite centré (CCD)")
+    app.number_input(key="custom_blocks").set_value(2)
+    click(app, "Générer le plan personnalisé")
+    assert app.session_state["design_result"].metadata["blocks"] == 2
+    fill(app)
+    data = app.session_state["experiment_data"].copy()
+    data.loc[3, "Masse pièce"] = None
+    app.session_state["experiment_data"] = data
+    click(app, "Analyser la réponse")
+    assert app.session_state["models"]["Masse pièce"].split_plot is not None
+    click(app, "Calculer la prédiction")
+    click(app, "Rechercher le meilleur réglage")
+    assert not app.error, [item.value for item in app.error]
+
+
 def test_changing_plan_never_reuses_measurements_and_needs_agreement():
     app = start()
     click(app, "Générer le plan recommandé")

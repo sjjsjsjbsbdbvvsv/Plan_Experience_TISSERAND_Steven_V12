@@ -46,7 +46,7 @@ from doe.screening import (
     fractional_factorial,
     plackett_burman,
 )
-from doe.splitplot import split_plot_design
+from doe.splitplot import split_plot_design, split_plot_repeats
 from doe.storage import (
     OBSERVATION_COLUMN,
     apply_edits,
@@ -303,7 +303,7 @@ def create_design(
 ) -> DesignResult:
     # Avec des répétitions, les blocs portent sur le plan répété et non sur le plan de base.
     requested_blocks = blocks
-    if replicates > 1:
+    if replicates > 1 or any(factor.hard_to_change for factor in factors):
         blocks = 1
     if plan_label == "Factoriel complet":
         result = full_factorial(factors, randomize=randomize, seed=seed, blocks=blocks)
@@ -362,9 +362,13 @@ def create_design(
         raise ValueError(f"Type de plan inconnu : {plan_label}")
 
     if any(factor.hard_to_change for factor in factors):
-        result.metadata["blocks"] = requested_blocks
         result = split_plot_design(
-            result, factors, replicates=max(2, replicates), randomize=randomize, seed=seed
+            result,
+            factors,
+            **split_plot_repeats(result, factors, max(replicates, requested_blocks)),
+            blocks=requested_blocks,
+            randomize=randomize,
+            seed=seed,
         )
     elif replicates > 1:
         result.metadata["blocks"] = requested_blocks
