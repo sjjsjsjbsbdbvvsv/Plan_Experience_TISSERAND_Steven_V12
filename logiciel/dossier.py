@@ -11,7 +11,7 @@ from typing import Any
 
 from doe.advisor import GOAL_QUESTIONS
 from doe.conclusions import RELIABLE, french_number
-from doe.formatting import measure_text
+from doe.formatting import gap_unit, measure_text
 from doe.reporting import Chapter
 
 from .etude import UserError, advice_for
@@ -144,7 +144,7 @@ def _wanted(response: dict[str, Any]) -> dict[str, str]:
     limit = limits_text(response, lambda value: _value(value, unit)) if has_limit(response) else "Aucune"
     row = {"Mesure": response["name"], "Recherché": _GOALS[response["goal"]], "Limite demandée": limit}
     if response.get("useful"):
-        row["Écart qui compte"] = _value(response["useful"], unit)
+        row["Écart qui compte"] = _value(response["useful"], gap_unit(unit))
     return row
 
 
