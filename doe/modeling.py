@@ -767,6 +767,18 @@ def fit_doe_model(
             + ", ".join(dict.fromkeys(dropped)) + "."
         )
 
+    if use_curvature and center is None and model_units == "coded" and quantitative_internal:
+        corner = np.isclose(np.abs(internal[quantitative_internal].to_numpy(float)), 1.0, atol=1e-9).all(axis=1)
+        # Un plan surtout fait de sommets est un plan à deux niveaux : le reste devrait être au centre.
+        if 0.5 <= corner.mean() < 1:
+            warnings.append(
+                f"{int((~corner).sum())} essais ne sont ni aux extrêmes des plages, ni au centre. Le modèle les "
+                "traite comme les autres : si la réponse est courbe, cette courbure passe dans l'erreur."
+                if (~corner).sum() > 1
+                else "Un essai n'est ni aux extrêmes des plages, ni au centre. Le modèle le traite comme les "
+                "autres : si la réponse est courbe, cette courbure passe dans l'erreur."
+            )
+
     split_plot = covariance_whole = None
     covariance_sub = unscaled
     if residual_df > 0:

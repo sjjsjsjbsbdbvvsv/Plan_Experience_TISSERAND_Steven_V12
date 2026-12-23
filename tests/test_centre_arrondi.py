@@ -59,3 +59,4 @@ def test_intermediate_levels_are_not_centers():
     data.loc[data["Hauteur"] == 4, "Hauteur"] = 4.5
     result = _fit(data)
     assert CURVATURE_LABEL not in set(result.coefficients["Terme"])
+    assert any("4 essais ne sont ni aux extrêmes" in text for text in result.warnings)
